@@ -1,0 +1,16 @@
+# Secrets
+.env
+
+# NDA-protected AstraZeneca data and anything derived from it
+input/*
+!input/.gitkeep
+output/*
+!output/.gitkeep
+results/*
+!results/.gitkeep
+*.fhx
+*.log
+
+__pycache__/
+*.pyc
+.venv/
