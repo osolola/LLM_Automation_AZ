@@ -2,15 +2,28 @@
 .env
 
 # NDA-protected AstraZeneca data and anything derived from it
-input/*
-!input/.gitkeep
-output/*
-!output/.gitkeep
-results/*
-!results/.gitkeep
+data/input/*
+!data/input/.gitkeep
+data/chunks/*
+!data/chunks/.gitkeep
+data/extracted/*
+!data/extracted/.gitkeep
+data/generated/*
+!data/generated/.gitkeep
+data/output/*
+!data/output/.gitkeep
+logs/calls/*
+!logs/calls/.gitkeep
+eval/results/*
+!eval/results/.gitkeep
 *.fhx
 *.log
 
 __pycache__/
 *.pyc
 .venv/
+.pytest_cache/
+.ruff_cache/
+
+# Cached model responses contain NDA-derived content
+logs/cache/

@@ -1,0 +1,616 @@
+{
+  "$defs": {
+    "Action": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "qualifier": {
+          "title": "Qualifier",
+          "type": "string"
+        },
+        "expression": {
+          "title": "Expression",
+          "type": "string"
+        },
+        "confirm_expression": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Confirm Expression"
+        },
+        "delay_expression": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Delay Expression"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "id",
+        "description",
+        "qualifier",
+        "expression",
+        "confirm_expression",
+        "delay_expression",
+        "provenance"
+      ],
+      "title": "Action",
+      "type": "object"
+    },
+    "Alarm": {
+      "additionalProperties": false,
+      "properties": {
+        "parameter": {
+          "title": "Parameter",
+          "type": "string"
+        },
+        "priority": {
+          "title": "Priority",
+          "type": "string"
+        },
+        "alarm_type": {
+          "title": "Alarm Type",
+          "type": "string"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "alm_attr": {
+          "title": "Alm Attr",
+          "type": "string"
+        },
+        "param1": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Param1"
+        },
+        "param2": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Param2"
+        },
+        "exposed": {
+          "title": "Exposed",
+          "type": "boolean"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "parameter",
+        "priority",
+        "alarm_type",
+        "enabled",
+        "alm_attr",
+        "param1",
+        "param2",
+        "exposed",
+        "provenance"
+      ],
+      "title": "Alarm",
+      "type": "object"
+    },
+    "ClassMetadata": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "category": {
+          "title": "Category",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "period": {
+          "title": "Period",
+          "type": "integer"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string"
+        },
+        "sub_type": {
+          "title": "Sub Type",
+          "type": "string"
+        },
+        "primary_control_display": {
+          "title": "Primary Control Display",
+          "type": "string"
+        },
+        "instrument_area_display": {
+          "title": "Instrument Area Display",
+          "type": "string"
+        },
+        "detail_display": {
+          "title": "Detail Display",
+          "type": "string"
+        },
+        "nvm": {
+          "title": "Nvm",
+          "type": "boolean"
+        },
+        "electronic_signature_policy": {
+          "title": "Electronic Signature Policy",
+          "type": "string"
+        },
+        "last_modified_by": {
+          "title": "Last Modified By",
+          "type": "string"
+        },
+        "last_modified_at": {
+          "title": "Last Modified At",
+          "type": "string"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "name",
+        "category",
+        "description",
+        "period",
+        "type",
+        "sub_type",
+        "primary_control_display",
+        "instrument_area_display",
+        "detail_display",
+        "nvm",
+        "electronic_signature_policy",
+        "last_modified_by",
+        "last_modified_at",
+        "provenance"
+      ],
+      "title": "ClassMetadata",
+      "type": "object"
+    },
+    "Command": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "block": {
+          "title": "Block",
+          "type": "string"
+        },
+        "enum_value": {
+          "title": "Enum Value",
+          "type": "integer"
+        },
+        "enabled_default": {
+          "title": "Enabled Default",
+          "type": "boolean"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "title": "Steps",
+          "type": "array"
+        },
+        "transitions": {
+          "items": {
+            "$ref": "#/$defs/Transition"
+          },
+          "title": "Transitions",
+          "type": "array"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "name",
+        "block",
+        "enum_value",
+        "enabled_default",
+        "steps",
+        "transitions",
+        "provenance"
+      ],
+      "title": "Command",
+      "type": "object"
+    },
+    "EmbeddedModule": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "module_class": {
+          "title": "Module Class",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "ownership": {
+          "title": "Ownership",
+          "type": "string"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "name",
+        "module_class",
+        "description",
+        "ownership",
+        "provenance"
+      ],
+      "title": "EmbeddedModule",
+      "type": "object"
+    },
+    "FailLogicBranch": {
+      "additionalProperties": false,
+      "properties": {
+        "order": {
+          "title": "Order",
+          "type": "integer"
+        },
+        "condition": {
+          "title": "Condition",
+          "type": "string"
+        },
+        "fail_value": {
+          "title": "Fail Value",
+          "type": "string"
+        },
+        "failure_text": {
+          "title": "Failure Text",
+          "type": "string"
+        },
+        "reached_via": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reached Via",
+          "type": "array"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "order",
+        "condition",
+        "fail_value",
+        "failure_text",
+        "reached_via",
+        "provenance"
+      ],
+      "title": "FailLogicBranch",
+      "type": "object"
+    },
+    "HistorySetting": {
+      "additionalProperties": false,
+      "properties": {
+        "parameter": {
+          "title": "Parameter",
+          "type": "string"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "sample_period_seconds": {
+          "title": "Sample Period Seconds",
+          "type": "integer"
+        },
+        "record_at_least_every_minutes": {
+          "title": "Record At Least Every Minutes",
+          "type": "integer"
+        },
+        "compression_enabled": {
+          "title": "Compression Enabled",
+          "type": "boolean"
+        },
+        "data_characteristic": {
+          "title": "Data Characteristic",
+          "type": "string"
+        },
+        "data_representation": {
+          "title": "Data Representation",
+          "type": "string"
+        },
+        "deviation_limit": {
+          "title": "Deviation Limit",
+          "type": "number"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "parameter",
+        "enabled",
+        "sample_period_seconds",
+        "record_at_least_every_minutes",
+        "compression_enabled",
+        "data_characteristic",
+        "data_representation",
+        "deviation_limit",
+        "provenance"
+      ],
+      "title": "HistorySetting",
+      "type": "object"
+    },
+    "Monitor": {
+      "additionalProperties": false,
+      "properties": {
+        "slot": {
+          "title": "Slot",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "hold",
+            "sentinel"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "configured": {
+          "title": "Configured",
+          "type": "boolean"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Description"
+        },
+        "enabled_by": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Enabled By",
+          "type": "array"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "slot",
+        "kind",
+        "configured",
+        "description",
+        "enabled_by",
+        "provenance"
+      ],
+      "title": "Monitor",
+      "type": "object"
+    },
+    "Provenance": {
+      "additionalProperties": false,
+      "description": "Pointer into a chunk file.\n\n``block_path`` is ``<chunk id>/<child>/...``, e.g. ``COMMAND_00002/S0010/A0020``. The first\nsegment is the chunk id from ``data/chunks/index.json``. Line numbers are 1-based source-file\nlines and are filled in by code, not by the model.",
+      "properties": {
+        "block_path": {
+          "title": "Block Path",
+          "type": "string"
+        },
+        "chunk_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chunk File"
+        },
+        "start_line": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start Line"
+        },
+        "end_line": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Line"
+        }
+      },
+      "required": [
+        "block_path"
+      ],
+      "title": "Provenance",
+      "type": "object"
+    },
+    "Step": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "is_initial": {
+          "title": "Is Initial",
+          "type": "boolean"
+        },
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/Action"
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "is_initial",
+        "actions",
+        "provenance"
+      ],
+      "title": "Step",
+      "type": "object"
+    },
+    "Transition": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "expression": {
+          "title": "Expression",
+          "type": "string"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "expression",
+        "provenance"
+      ],
+      "title": "Transition",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "metadata": {
+      "$ref": "#/$defs/ClassMetadata"
+    },
+    "enumeration": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Enumeration",
+      "type": "object"
+    },
+    "commands": {
+      "items": {
+        "$ref": "#/$defs/Command"
+      },
+      "title": "Commands",
+      "type": "array"
+    },
+    "alarms": {
+      "items": {
+        "$ref": "#/$defs/Alarm"
+      },
+      "title": "Alarms",
+      "type": "array"
+    },
+    "monitors": {
+      "items": {
+        "$ref": "#/$defs/Monitor"
+      },
+      "title": "Monitors",
+      "type": "array"
+    },
+    "history": {
+      "items": {
+        "$ref": "#/$defs/HistorySetting"
+      },
+      "title": "History",
+      "type": "array"
+    },
+    "embedded_modules": {
+      "items": {
+        "$ref": "#/$defs/EmbeddedModule"
+      },
+      "title": "Embedded Modules",
+      "type": "array"
+    },
+    "fail_logic": {
+      "items": {
+        "$ref": "#/$defs/FailLogicBranch"
+      },
+      "title": "Fail Logic",
+      "type": "array"
+    }
+  },
+  "required": [
+    "metadata",
+    "enumeration",
+    "commands",
+    "alarms",
+    "monitors",
+    "history",
+    "embedded_modules",
+    "fail_logic"
+  ],
+  "title": "EquipmentModule",
+  "type": "object"
+}

@@ -1,0 +1,42 @@
+[project]
+name = "dds-pipeline"
+version = "0.1.0"
+description = "DeltaV FHX to DDS specification pipeline (LLM Automation team)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pydantic>=2",
+    "python-docx",
+    "httpx",
+    "typer",
+    "pyyaml",
+    "python-dotenv",
+    "fastapi>=0.156.0",
+    "uvicorn>=0.54.0",
+    "reportlab>=5.1.0",
+]
+
+[dependency-groups]
+dev = [
+    "pypdf>=6.21.2",
+    "pytest",
+    "ruff",
+]
+
+[project.scripts]
+dds = "src.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 110
+extend-exclude = ["legacy"]
+lint.ignore = ["B008", "UP047"]  # typer options as defaults is its idiom; PEP 695 generics need 3.12 syntax we avoid for now

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeltaV FHX report</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2430; --muted:#6a7482; --line:#d9dee5; --accent:#1f5fbf; --ok:#1d7a46; --bad:#a32424; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14181e; --card:#1d232c; --ink:#e8ecf1; --muted:#98a2b0; --line:#323a46; --accent:#6ea8ff; --ok:#56c98a; --bad:#ff7b7b; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  main { max-width:960px; margin:0 auto; padding:32px 16px 64px; }
+  h1 { font-size:22px; margin:0 0 4px; } .sub { color:var(--muted); margin:0 0 20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:20px; margin-bottom:16px; }
+  #drop { border:2px dashed var(--line); border-radius:10px; padding:34px 16px; text-align:center; cursor:pointer; color:var(--muted); }
+  #drop.over { border-color:var(--accent); color:var(--accent); }
+  #drop strong { color:var(--ink); }
+  button, .btn { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:10px 18px; font:inherit; font-weight:600; cursor:pointer; text-decoration:none; display:inline-block; }
+  button:disabled { opacity:.45; cursor:not-allowed; } .btn.alt { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:14px; }
+  ol#stages { list-style:none; padding:0; margin:12px 0 0; display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px; }
+  ol#stages li { border:1px solid var(--line); border-radius:8px; padding:8px 10px; color:var(--muted); font-size:13px; }
+  ol#stages li.run { border-color:var(--accent); color:var(--accent); font-weight:600; } ol#stages li.done { color:var(--ok); border-color:var(--ok); }
+  ol#stages li.fail { color:var(--bad); border-color:var(--bad); font-weight:600; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:10px; margin-top:12px; }
+  .stat { border:1px solid var(--line); border-radius:8px; padding:10px; } .stat b { display:block; font-size:22px; } .stat span { color:var(--muted); font-size:12px; }
+  .err { color:var(--bad); font-weight:600; } pre { white-space:pre-wrap; word-break:break-word; font-size:12px; background:var(--bg); border:1px solid var(--line); padding:10px; border-radius:8px; max-height:300px; overflow:auto; }
+  iframe { width:100%; height:80vh; border:1px solid var(--line); border-radius:8px; background:#fff; }
+  .hidden { display:none; } small { color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>DeltaV FHX report</h1>
+  <div id="offline" class="card hidden" style="border-color:var(--bad)"><b class="err">The server is not running.</b>
+    Start it from the project folder with <code>uv run dds serve</code>, then reload this page.</div>
+  <p class="sub">Upload an equipment module export (.fhx). You get a PDF with the data laid out in tables, what it means, and questions for an engineer. It is a draft for engineer review.</p>
+
+  <div class="card">
+    <div id="drop" tabindex="0"><strong>Drop your .fhx file here</strong><br>or click to choose one<input id="file" type="file" accept=".fhx" class="hidden"></div>
+    <div class="row"><span id="fname"><small>No file chosen.</small></span><button id="go" disabled>Generate report</button></div>
+    <small>The file is processed on this machine and sent only to Purdue GenAI Studio. A run takes a few minutes.</small>
+  </div>
+
+  <div id="progress" class="card hidden">
+    <div id="statusline"><b>Working…</b></div>
+    <ol id="stages"></ol>
+    <div id="failbox" class="hidden"><p class="err" id="failmsg"></p><pre id="faildetails"></pre></div>
+  </div>
+
+  <div id="result" class="card hidden">
+    <b>Report ready</b>
+    <div class="stats" id="stats"></div>
+    <div class="row"><a class="btn" id="dlpdf" href="#">Download PDF</a><a class="btn alt" id="dldocx" href="#">Download Word</a></div>
+  </div>
+  <iframe id="preview" class="hidden" title="Report preview"></iframe>
+</main>
+<script>
+const STAGES = ["chunk","extract","verify","generate","review","assemble"];
+const LABELS = {chunk:"1 Split file", extract:"2 Read the data", verify:"3 Check it", generate:"4 Explain it", review:"5 Review it", assemble:"6 Build PDF"};
+const $ = id => document.getElementById(id);
+let file = null, timer = null, failedPolls = 0;
+const fmt = sec => sec >= 60 ? `${Math.floor(sec/60)} min ${Math.round(sec%60)} s` : `${Math.round(sec)} s`;
+function setOffline(off) { $("offline").classList.toggle("hidden", !off); }
+// tell the user at once if the server has gone away (it only lives as long as the terminal that started it)
+setInterval(async () => { try { await fetch("/health", {cache:"no-store"}); failedPolls = 0; setOffline(false); } catch { setOffline(true); } }, 5000);
+
+const drop = $("drop"), input = $("file");
+drop.onclick = () => input.click();
+drop.onkeydown = e => { if (e.key === "Enter" || e.key === " ") input.click(); };
+["dragenter","dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave","drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", e => pick(e.dataTransfer.files[0]));
+input.onchange = () => pick(input.files[0]);
+function pick(f) { if (!f) return; file = f; $("fname").innerHTML = `<b></b> <small>(${(f.size/1024).toFixed(0)} KB)</small>`; $("fname").firstChild.textContent = f.name; $("go").disabled = false; }
+
+function renderStages(state, current, failed) {
+  const idx = STAGES.indexOf(current);
+  $("stages").innerHTML = STAGES.map((s,i) => {
+    let cls = "";
+    if (state === "done") cls = "done";
+    else if (failed && s === current) cls = "fail";
+    else if (i < idx) cls = "done"; else if (i === idx) cls = "run";
+    return `<li class="${cls}">${LABELS[s]}</li>`;
+  }).join("");
+}
+
+$("go").onclick = async () => {
+  if (!file) return;
+  $("go").disabled = true; ["result","failbox"].forEach(i => $(i).classList.add("hidden")); $("preview").classList.add("hidden"); $("preview").removeAttribute("src");
+  $("progress").classList.remove("hidden"); $("statusline").innerHTML = "<b>Uploading…</b>"; renderStages("running", "chunk", false);
+  let r;
+  try { r = await fetch(`/upload?filename=${encodeURIComponent(file.name)}`, {method:"POST", body: await file.arrayBuffer()}); }
+  catch (e) { setOffline(true); return fail("Could not reach the server. Start it with: uv run dds serve", [String(e)]); }
+  if (!r.ok) { const j = await r.json().catch(() => ({})); return fail("Upload was rejected.", [j.detail || r.statusText]); }
+  const {job_id} = await r.json();
+  poll(job_id);
+};
+
+function poll(id) {
+  clearInterval(timer);
+  timer = setInterval(async () => {
+    let s; try { s = await (await fetch(`/jobs/${id}`)).json(); } catch { if (++failedPolls >= 3) setOffline(true); return; }
+    if (s.status === "failed") { clearInterval(timer); return fail(s.error || "The run failed.", s.details, s.stage); }
+    if (s.status === "done") { clearInterval(timer); return done(id, s); }
+    failedPolls = 0; setOffline(false);
+    $("statusline").innerHTML = `<b>Working…</b> <small>${s.stage ? "stage: " + s.stage : "queued"}${s.detail ? " · " + s.detail : ""} · ${fmt(s.elapsed_s)}</small>`;
+    renderStages("running", s.stage || "chunk", false);
+  }, 1500);
+}
+
+function fail(msg, details, stage) {
+  $("go").disabled = false;
+  $("statusline").innerHTML = "<b class='err'>Stopped</b>";
+  if (stage) renderStages("failed", stage, true);
+  $("failbox").classList.remove("hidden"); $("failmsg").textContent = msg; $("faildetails").textContent = (details || []).join("\n");
+  $("faildetails").classList.toggle("hidden", !(details && details.length));
+}
+
+function done(id, s) {
+  $("go").disabled = false; $("statusline").innerHTML = `<b style='color:var(--ok)'>Done</b> <small>in ${fmt(s.elapsed_s)}</small>`; renderStages("done", null, false);
+  const m = s.summary || {};
+  const stat = (n, label) => `<div class="stat"><b>${n ?? "-"}</b><span>${label}</span></div>`;
+  $("stats").innerHTML = stat(m.commands, "commands") + stat(m.alarms, "alarms") + stat(m.configured_monitors != null ? m.configured_monitors + " of " + m.monitor_slots : null, "monitors in use")
+    + stat(m.fail_branches, "failure checks") + stat(m.review_questions, "questions to review") + stat(m.values_snapped_to_source, "values corrected to source");
+  $("dlpdf").href = `/jobs/${id}/pdf?download=1`; $("dldocx").href = `/jobs/${id}/docx`;
+  $("result").classList.remove("hidden"); const p = $("preview"); p.src = `/jobs/${id}/pdf`; p.classList.remove("hidden");
+}
+</script>
+</body>
+</html>

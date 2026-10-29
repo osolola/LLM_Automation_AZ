@@ -1,0 +1,100 @@
+{
+  "module_name": "_EM-DEMO-CL",
+  "generated_at": "2026-01-01T00:00:00+00:00",
+  "model_versions": {
+    "generate": "demo-model",
+    "logic": "demo-logic",
+    "review": "demo-review"
+  },
+  "sections": [
+    {
+      "heading": "Command Descriptions",
+      "number": "6.1.5",
+      "sentences": [
+        {
+          "text": "The OPEN command has enumeration value 1.",
+          "provenance": [
+            {
+              "block_path": "COMMAND_00001",
+              "chunk_file": "FUNCTION_BLOCK__COMMAND_00001.fhx",
+              "start_line": 10,
+              "end_line": 12
+            }
+          ],
+          "paragraph": 0
+        },
+        {
+          "text": "In step S0010, action A0010 is described as Open Demo Valve.",
+          "provenance": [
+            {
+              "block_path": "COMMAND_00001/S0010/A0010",
+              "chunk_file": "FUNCTION_BLOCK__COMMAND_00001.fhx",
+              "start_line": 10,
+              "end_line": 12
+            }
+          ],
+          "paragraph": 0
+        }
+      ],
+      "needs_review": false
+    },
+    {
+      "heading": "Failure and Alarm Behavior",
+      "number": "6.1.6",
+      "sentences": [
+        {
+          "text": "Checks are made in order and evaluation stops at the first matching condition.",
+          "provenance": [
+            {
+              "block_path": "MODULE_CLASS/FAIL_EXPRESSION",
+              "chunk_file": "FUNCTION_BLOCK__COMMAND_00001.fhx",
+              "start_line": 10,
+              "end_line": 12
+            }
+          ],
+          "paragraph": 0
+        }
+      ],
+      "needs_review": true
+    },
+    {
+      "heading": "Operation Overview",
+      "number": "6.1.7",
+      "sentences": [
+        {
+          "text": "This is an invented demonstration module used to build the user interface.",
+          "provenance": [
+            {
+              "block_path": "HEADER",
+              "chunk_file": "FUNCTION_BLOCK__COMMAND_00001.fhx",
+              "start_line": 10,
+              "end_line": 12
+            }
+          ],
+          "paragraph": 0
+        }
+      ],
+      "needs_review": false
+    }
+  ],
+  "flags": [
+    {
+      "id": "DEMO-1",
+      "severity": "question",
+      "category": "duplicate_actions",
+      "source": "code",
+      "summary": "OPEN and CLOSE issue the same actions: is that intended?",
+      "detail": "Invented example flag.",
+      "provenance": [
+        {
+          "block_path": "COMMAND_00001/S0010/A0010",
+          "chunk_file": "FUNCTION_BLOCK__COMMAND_00001.fhx",
+          "start_line": 10,
+          "end_line": 12
+        }
+      ],
+      "question": "Confirm whether this is intended."
+    }
+  ],
+  "status": "DRAFT - for engineer review"
+}

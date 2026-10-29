@@ -25,7 +25,7 @@ The parser works in two layers:
 
 Run directly to parse a file without any LLM::
 
-    python fhx_parser.py input/MY_EM_CLASS.fhx
+    python -m src.ingest.fhx_parser data/input/MY_EM_CLASS.fhx
 """
 
 from __future__ import annotations
@@ -33,12 +33,20 @@ from __future__ import annotations
 import argparse
 import logging
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any
 
-from config import KNOWN_OPTION_SETS, SYSTEM_PARAMETER_DEFAULTS, MAX_SECTION_CHARS, OUTPUT_DIR, PARAMETER_BATCH_SIZE
-from utils import chunked, read_text_auto, safe_filename, setup_logging, write_json
+from src.ingest.parser_defaults import (
+    KNOWN_OPTION_SETS,
+    MAX_SECTION_CHARS,
+    PARAMETER_BATCH_SIZE,
+    SYSTEM_PARAMETER_DEFAULTS,
+)
+from src.utils import chunked, read_text_auto, safe_filename, setup_logging, write_json
+
+OUTPUT_DIR = Path("data/extracted")
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +62,7 @@ _TOKEN_RE = re.compile(
     | (?P<punct>[{}=])
     | (?P<word>(?:[^\s={}"/]|/(?!\*))+)
     """,
-    re.S | re.X,
+    re.DOTALL | re.VERBOSE,
 )
 
 
@@ -111,7 +119,7 @@ class FhxNode:
     keyword: str
     attrs: dict[str, Any] = field(default_factory=dict)
     props: dict[str, Any] = field(default_factory=dict)
-    children: list["FhxNode"] = field(default_factory=list)
+    children: list[FhxNode] = field(default_factory=list)
     line: int = 0
 
     @property
@@ -133,18 +141,18 @@ class FhxNode:
             return self.props[key]
         return self.attrs.get(key, default)
 
-    def find(self, keyword: str, name: Optional[str] = None) -> Optional["FhxNode"]:
+    def find(self, keyword: str, name: str | None = None) -> FhxNode | None:
         """Return the first direct child with ``keyword`` (and ``name`` if given)."""
         for child in self.children:
             if child.keyword == keyword and (name is None or child.name == name):
                 return child
         return None
 
-    def find_all(self, keyword: str) -> list["FhxNode"]:
+    def find_all(self, keyword: str) -> list[FhxNode]:
         """Return all direct children with ``keyword``."""
         return [c for c in self.children if c.keyword == keyword]
 
-    def walk(self) -> Iterator["FhxNode"]:
+    def walk(self) -> Iterator[FhxNode]:
         """Yield this node and all descendants depth-first."""
         yield self
         for child in self.children:
@@ -159,7 +167,7 @@ class _TreeBuilder:
         self.i = 0
         self.unclosed_blocks = 0
 
-    def _peek(self, offset: int = 0) -> Optional[Token]:
+    def _peek(self, offset: int = 0) -> Token | None:
         j = self.i + offset
         return self.tokens[j] if j < len(self.tokens) else None
 
@@ -411,14 +419,14 @@ class ValueInfo:
 
     kind: str  # scalar | named_set | bitstring | expression | reference | alarm | struct | none
     value: str = ""
-    named_set: Optional[dict[str, str]] = None
-    bitstring_set: Optional[str] = None
-    bitstring_flags: Optional[list[dict[str, Any]]] = None
-    expression: Optional[str] = None
+    named_set: dict[str, str] | None = None
+    bitstring_set: str | None = None
+    bitstring_flags: list[dict[str, Any]] | None = None
+    expression: str | None = None
     raw: dict[str, Any] = field(default_factory=dict)
 
 
-def interpret_value(instance: Optional[FhxNode]) -> ValueInfo:
+def interpret_value(instance: FhxNode | None) -> ValueInfo:
     """Interpret the ``VALUE`` block of an ``ATTRIBUTE_INSTANCE``.
 
     Handles scalars (``CV``), named sets (``SET``/``STRING_VALUE``), option
@@ -482,7 +490,7 @@ def _inferred_type(info: ValueInfo) -> str:
             return "Boolean"
         if re.fullmatch(r"-?\d+", v):
             return "Integer"
-        if re.fullmatch(r"-?\d*\.\d+(e[-+]?\d+)?", v, re.I):
+        if re.fullmatch(r"-?\d*\.\d+(e[-+]?\d+)?", v, re.IGNORECASE):
             return "Floating point"
         return "String"
     return ""
@@ -515,7 +523,7 @@ class FhxDocument:
                 self.modules[node.name] = node
 
     @classmethod
-    def from_file(cls, path: Path) -> "FhxDocument":
+    def from_file(cls, path: Path) -> FhxDocument:
         """Read and parse an FHX file.
 
         Args:
@@ -529,7 +537,7 @@ class FhxDocument:
         logger.info("Parsed %s: %d top-level blocks", path.name, len(nodes))
         return cls(nodes, path)
 
-    def main_module(self, name: Optional[str] = None) -> FhxNode:
+    def main_module(self, name: str | None = None) -> FhxNode:
         """Pick the module class this export is about.
 
         The main module is the one not embedded in another module as a
@@ -605,7 +613,7 @@ class Section:
 class FhxModuleExtractor:
     """Builds the spec structure for one module from an :class:`FhxDocument`."""
 
-    def __init__(self, doc: FhxDocument, module_name: Optional[str] = None) -> None:
+    def __init__(self, doc: FhxDocument, module_name: str | None = None) -> None:
         """Select the module to extract.
 
         Args:
@@ -703,7 +711,7 @@ class FhxModuleExtractor:
         return params, alarms, expressions
 
     @staticmethod
-    def _alarm(name: str, info: ValueInfo, inst: Optional[FhxNode]) -> dict[str, Any]:
+    def _alarm(name: str, info: ValueInfo, inst: FhxNode | None) -> dict[str, Any]:
         raw = info.raw
         fclass = str(raw.get("ALARM_FUNCTIONAL_CLASSIFICATION", "0"))
         return {
@@ -724,7 +732,7 @@ class FhxModuleExtractor:
 
     # ---- header -----------------------------------------------------------
 
-    def _algorithm_node(self, node: FhxNode) -> Optional[FhxNode]:
+    def _algorithm_node(self, node: FhxNode) -> FhxNode | None:
         for child in node.children:
             if child.keyword in ALGORITHM_NAMES:
                 return child
@@ -764,7 +772,7 @@ class FhxModuleExtractor:
 
     # ---- function blocks ---------------------------------------------------
 
-    def _sfc(self, definition: Optional[FhxNode]) -> Optional[FhxNode]:
+    def _sfc(self, definition: FhxNode | None) -> FhxNode | None:
         return definition.find("SFC_ALGORITHM") if definition else None
 
     def collect_function_blocks(
@@ -854,7 +862,7 @@ class FhxModuleExtractor:
     # ---- SFC commands --------------------------------------------------------
 
     def extract_command(
-        self, fb: FhxNode, definition: Optional[FhxNode], merged: dict[str, FhxNode], rel_path: str, states: dict[int, str]
+        self, fb: FhxNode, definition: FhxNode | None, merged: dict[str, FhxNode], rel_path: str, states: dict[int, str]
     ) -> dict[str, Any]:
         """Extract steps, actions and transitions of one SFC command composite.
 
@@ -1084,10 +1092,10 @@ def _public(param: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in param.items() if not k.startswith("_")}
 
 
-def _find_by_path(module: FhxNode, doc: FhxDocument, rel_path: str) -> Optional[FhxNode]:
+def _find_by_path(module: FhxNode, doc: FhxDocument, rel_path: str) -> FhxNode | None:
     """Resolve ``A/B/C`` to the FUNCTION_BLOCK node, descending through definitions."""
-    container: Optional[FhxNode] = module
-    node: Optional[FhxNode] = None
+    container: FhxNode | None = module
+    node: FhxNode | None = None
     for part in rel_path.split("/"):
         if container is None:
             return None
@@ -1101,7 +1109,7 @@ def _find_by_path(module: FhxNode, doc: FhxDocument, rel_path: str) -> Optional[
 def _merged_instances_for_path(module: FhxNode, doc: FhxDocument, rel_path: str) -> dict[str, FhxNode]:
     """Instance values for a nested block: definition defaults overlaid by every enclosing override."""
     overrides = FhxModuleExtractor._instances(module)
-    container: Optional[FhxNode] = module
+    container: FhxNode | None = module
     merged: dict[str, FhxNode] = {}
     for part in rel_path.split("/"):
         node = container.find("FUNCTION_BLOCK", part) if container else None
@@ -1122,7 +1130,7 @@ def strip_internal(obj: Any) -> Any:
     return obj
 
 
-def parse_fhx_file(path: Path, module_name: Optional[str] = None) -> dict[str, Any]:
+def parse_fhx_file(path: Path, module_name: str | None = None) -> dict[str, Any]:
     """Stage 1 entry point: parse an FHX file into structured JSON.
 
     Args:
@@ -1175,15 +1183,15 @@ def regex_fallback_summary(text: str) -> dict[str, list[str]]:
         Names of modules, attributes, function blocks and SFC steps found.
     """
     return {
-        "modules": re.findall(r'^(?:MODULE_CLASS|MODULE_INSTANCE|MODULE_TEMPLATE)\s+NAME="([^"]+)"', text, re.M),
-        "attributes": re.findall(r'^\s*ATTRIBUTE\s+NAME="([^"]+)"', text, re.M),
-        "function_blocks": re.findall(r'^\s*FUNCTION_BLOCK\s+NAME="([^"]+)"', text, re.M),
-        "steps": re.findall(r'^\s*STEP\s+NAME="([^"]+)"', text, re.M),
+        "modules": re.findall(r'^(?:MODULE_CLASS|MODULE_INSTANCE|MODULE_TEMPLATE)\s+NAME="([^"]+)"', text, re.MULTILINE),
+        "attributes": re.findall(r'^\s*ATTRIBUTE\s+NAME="([^"]+)"', text, re.MULTILINE),
+        "function_blocks": re.findall(r'^\s*FUNCTION_BLOCK\s+NAME="([^"]+)"', text, re.MULTILINE),
+        "steps": re.findall(r'^\s*STEP\s+NAME="([^"]+)"', text, re.MULTILINE),
     }
 
 
 def main() -> None:
-    """CLI: parse an FHX file and write ``output/<name>_stage1.json``."""
+    """CLI: parse an FHX file and write ``data/extracted/<name>_stage1.json``."""
     ap = argparse.ArgumentParser(description="Stage 1 deterministic FHX parser")
     ap.add_argument("fhx", type=Path, help="Path to .fhx file")
     ap.add_argument("--module", help="Module name to extract (default: auto-detect)")

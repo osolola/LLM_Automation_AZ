@@ -1,0 +1,8 @@
+# Model bake-off matrix (BUILD_PLAN step 9). Ids are the exact ones GenAI Studio lists (checked 2026-10-22).
+# llama4:latest is left out: its deployed context is 16,384 tokens, too small for the MONITOR chunk (~10k tokens) plus the answer.
+runs: 3            # temperature is 0, but shared GPUs and tag resolution can still change results
+tasks:
+  A_extract_commands: [qwen3.8:27b, gpt-oss:120b, gemma4:26b-a4b, qwen3-coder:latest, qwen3:32b, llama3.3:70b, devstral-small-2:latest]
+  B_fail_logic:       [qwen3.8:27b, gpt-oss:120b, gemma4:26b-a4b, qwq:32b-fp16, deepseek-r1:32b, qwen3:32b, phi4:latest]
+  C_command_prose:    [gpt-oss:120b, qwen3.8:27b, gemma4:26b-a4b, qwq:32b-fp16]
+  D_review_planted:   [gpt-oss:120b, qwen3.8:27b, gemma4:26b-a4b, phi4:latest, gemma3:27b]

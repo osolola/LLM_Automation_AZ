@@ -1,0 +1,118 @@
+# Machine-checkable ground truth for _EM-CIPDRN-CL. Typed from CLAUDE.md section 4 (itself read out of the FHX),
+# plus the class-level fields of the human-written DDS. Items marked "from file" were added after reading the
+# FHX itself because CLAUDE.md section 4 does not list them.
+module: _EM-CIPDRN-CL
+
+counts:
+  commands: 3
+  alarms: 5
+  monitor_slots: 32
+  configured_monitors: 2
+  fail_branches: 6
+  child_blocks: 8
+  history_settings: 2      # from file: A_COMMAND.CV and A_PV.CV (CLAUDE.md 4.8)
+  embedded_modules: 1
+
+metadata:
+  name: _EM-CIPDRN-CL
+  category: Library/Equipment Module Classes/BUFFER_HOLD_EMC
+  description: CIP Drain Class Equipment Module
+  period: 1
+  primary_control_display: ""
+  instrument_area_display: PCSD_EM_120_FP
+  detail_display: PCSD_EM1_120_DT
+  type: PCSD Command Driven Equipment Module for 16 Devices V12.0.0
+  sub_type: EM_CIPDRN-CL
+  nvm: false
+  electronic_signature_policy: PCSD_POLICY
+  last_modified_by: Administrator
+  last_modified_at: 29-Aug-2025 07:56:50
+
+# Fields that also appear in the human-written DDS (scored separately in the bake-off)
+human_dds:
+  description: CIP Drain Class Equipment Module
+  scan_rate: 1
+  detail_display: PCSD_EM1_120_DT
+  faceplate_display: PCSD_EM_120_FP
+
+enumeration:
+  0: HOLD
+  1: CLOSED
+  2: CIP
+  255: Undefined
+
+child_blocks: [ACT1, BFO1, BFI1, CIP_DRN_VLV, COMMAND_00000, COMMAND_00001, COMMAND_00002, MONITOR]
+
+commands:
+  HOLD:
+    block: COMMAND_00000
+    enum_value: 0
+    steps:
+      S0000: {description: Start, actions: [A0010]}
+      S0010: {description: Hold State, actions: [A0010]}
+      S0020: {description: Common Hold Action, actions: [A0010, A0020]}
+    actions:
+      "S0020/A0020": {description: Enable CLOSED Command And Enable CIP Command,
+                      expression: "'^/COMMAND_00001/ENABLED.CV' := TRUE;\n'^/COMMAND_00002/ENABLED.CV' := TRUE;"}
+    transitions:
+      END: {description: Command Complete, expression: "( 'S0020/PENDING_CONFIRMS.CV' = 0 )"}
+  CLOSED:
+    block: COMMAND_00001
+    enum_value: 1
+    steps:
+      S0000: {description: Enable SM and HM, actions: [A0010, A0020, A0030, A0040]}
+      S0010: {description: Closed State, actions: [A0010, A0020]}
+    actions:
+      "S0000/A0020": {description: Reset HOLD_REQ,
+                      confirm_expression: "'^/HOLD_REQ.CV' = FALSE AND\n('^/CIP_DRN_VLV/HOLD_REQ.CV' = FALSE OR '^/CIP_DRN_VLV/_IGNORE.CV' = TRUE)"}  # from file: wraps after AND
+      "S0000/A0030": {description: Enable HM 01 (Module Ownership Lost), expression: "'^/MONITOR/HM_01.CV' := TRUE;"}
+      "S0000/A0040": {description: Enable SM_01 (CIP Drain Valve), expression: "'^/MONITOR/SM_01.CV' := TRUE;"}
+      "S0010/A0020": {description: Set CIP Drain Valve to Closed, expression: "'^/CIP_DRN_VLV/REQ_SP.CV' := '^/CIP_DRN_VLV/CLOSE.CV';"}
+    transitions:
+      END: {expression: "( 'S0010/PENDING_CONFIRMS.CV' = 0 )"}
+  CIP:
+    block: COMMAND_00002
+    enum_value: 2
+    steps:
+      S0000: {description: Enable SM and HM, actions: [A0010, A0020, A0030, A0040]}
+      S0010: {description: CIP State, actions: [A0010, A0020]}
+    actions:
+      "S0010/A0020": {description: Set CIP Drain Valve to Closed, expression: "'^/CIP_DRN_VLV/REQ_SP.CV' := '^/CIP_DRN_VLV/CLOSE.CV';"}
+    transitions:
+      END: {expression: "( 'S0010/PENDING_CONFIRMS.CV' = 0 )"}
+
+alarms:
+  MODULE_ALM: {priority: CRITICAL-PROCESS, alarm_type: Module Error, enabled: true, alm_attr: BAD_ACTIVE, param1: MERROR, param2: MSTATUS}
+  FAIL_ALM:   {priority: PRIORITY, alarm_type: Equipment Failure, enabled: true, alm_attr: FAILURE, param1: FAIL, param2: MONITOR/FAILURE}
+  HORN_ALM:   {priority: ADVISORY, alarm_type: OAR Horn, enabled: true, alm_attr: HORN, param1: null, param2: null}
+  PROMPT_ALM: {priority: PROMPT, alarm_type: OAR Prompt, enabled: true, alm_attr: PROMPTING, param1: null, param2: null}
+  BYPASS_ON:  {priority: LOG, alarm_type: HM/SM Bypass, enabled: true, alm_attr: MONITOR/BYPASS,
+               param1: MONITOR/HM_BYPASS_DESC, param2: MONITOR/SM_BYPASS_DESC}
+
+configured_monitors:
+  HM_01: {kind: hold, enabled_by: [CLOSED, CIP]}
+  SM_01: {kind: sentinel, enabled_by: [CLOSED, CIP]}
+
+# Evaluation order, first match wins (CLAUDE.md 4.5). Branches 4-6 are nested under A_COMMAND != UNDEFINED in the
+# source; branch 6 is the ELSE of that test (from file).
+fail_branches:
+  - {order: 1, condition_contains: "SM_HEALTHY = FALSE", fail_value: "'_EM_FAILURES:Device Failure'"}
+  - {order: 2, condition_contains: "HM_HEALTHY = FALSE", fail_value: "'_EM_FAILURES:Process Condition Failure'"}
+  - {order: 3, condition_contains: "/A_MAX_TIME_EXPD.CV' = TRUE", fail_value: "'_EM_FAILURES:Fail Monitor Fail'"}
+  - {order: 4, condition_contains: "ACT_IDX > '/ACT_MAX.CV'", fail_value: "'_EM_FAILURES:Action Execution Error'"}
+  - {order: 5, condition_contains: "A_COMMAND = 1", reached_via_contains: "PREV_CMD != A_TARGET", fail_value: "'_EM_FAILURES:Fail Monitor Fail'"}
+  - {order: 6, condition_contains: "A_COMMAND = UNDEFINED", reached_via_contains: "ELSE (A_COMMAND != UNDEFINED)", fail_value: "'_EM_FAILURES:OK'"}
+
+history:
+  A_COMMAND.CV: {sample_period_seconds: 60, record_at_least_every_minutes: 240}
+  A_PV.CV: {sample_period_seconds: 60, record_at_least_every_minutes: 240}
+
+embedded_modules:
+  CIP_DRN_VLV: {module_class: _V12_120_M, ownership: OWNED, description: CIP Drain Valve}
+
+# Facts the generated prose must state (checked by the eval harness)
+prose_must_state:
+  first_match_wins: true
+  all_alarms: [MODULE_ALM, FAIL_ALM, HORN_ALM, PROMPT_ALM, BYPASS_ON]
+  configured_monitors: [HM_01, SM_01]
+  review_flag_duplicate_actions: [CLOSED, CIP]

@@ -1,0 +1,233 @@
+{
+  "$defs": {
+    "Provenance": {
+      "additionalProperties": false,
+      "description": "Pointer into a chunk file.\n\n``block_path`` is ``<chunk id>/<child>/...``, e.g. ``COMMAND_00002/S0010/A0020``. The first\nsegment is the chunk id from ``data/chunks/index.json``. Line numbers are 1-based source-file\nlines and are filled in by code, not by the model.",
+      "properties": {
+        "block_path": {
+          "title": "Block Path",
+          "type": "string"
+        },
+        "chunk_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chunk File"
+        },
+        "start_line": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start Line"
+        },
+        "end_line": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Line"
+        }
+      },
+      "required": [
+        "block_path"
+      ],
+      "title": "Provenance",
+      "type": "object"
+    },
+    "ReviewFlag": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "question",
+            "discrepancy",
+            "omission"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "category": {
+          "default": "question",
+          "enum": [
+            "contradiction",
+            "omission",
+            "internal",
+            "question",
+            "duplicate_actions",
+            "unused_slots",
+            "empty_display",
+            "unreferenced_command"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "source": {
+          "default": "model",
+          "enum": [
+            "code",
+            "model"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "provenance": {
+          "items": {
+            "$ref": "#/$defs/Provenance"
+          },
+          "title": "Provenance",
+          "type": "array"
+        },
+        "question": {
+          "title": "Question",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "severity",
+        "summary",
+        "detail",
+        "provenance",
+        "question"
+      ],
+      "title": "ReviewFlag",
+      "type": "object"
+    },
+    "Section": {
+      "additionalProperties": false,
+      "properties": {
+        "heading": {
+          "title": "Heading",
+          "type": "string"
+        },
+        "number": {
+          "title": "Number",
+          "type": "string"
+        },
+        "sentences": {
+          "items": {
+            "$ref": "#/$defs/Sentence"
+          },
+          "title": "Sentences",
+          "type": "array"
+        },
+        "needs_review": {
+          "default": false,
+          "title": "Needs Review",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "heading",
+        "number",
+        "sentences"
+      ],
+      "title": "Section",
+      "type": "object"
+    },
+    "Sentence": {
+      "additionalProperties": false,
+      "description": "One sentence of generated prose. ``text`` carries no tag; tags are rendered from ``provenance``.",
+      "properties": {
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "provenance": {
+          "items": {
+            "$ref": "#/$defs/Provenance"
+          },
+          "title": "Provenance",
+          "type": "array"
+        },
+        "paragraph": {
+          "default": 0,
+          "title": "Paragraph",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "text",
+        "provenance"
+      ],
+      "title": "Sentence",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "module_name": {
+      "title": "Module Name",
+      "type": "string"
+    },
+    "generated_at": {
+      "title": "Generated At",
+      "type": "string"
+    },
+    "model_versions": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Model Versions",
+      "type": "object"
+    },
+    "sections": {
+      "items": {
+        "$ref": "#/$defs/Section"
+      },
+      "title": "Sections",
+      "type": "array"
+    },
+    "flags": {
+      "items": {
+        "$ref": "#/$defs/ReviewFlag"
+      },
+      "title": "Flags",
+      "type": "array"
+    },
+    "status": {
+      "const": "DRAFT - for engineer review",
+      "default": "DRAFT - for engineer review",
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "module_name",
+    "generated_at",
+    "model_versions",
+    "sections",
+    "flags"
+  ],
+  "title": "SpecDraft",
+  "type": "object"
+}
