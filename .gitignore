@@ -2,15 +2,22 @@
 .env
 
 # NDA-protected AstraZeneca data and anything derived from it
+*.fhx
+*.docx
 input/*
 !input/.gitkeep
 output/*
 !output/.gitkeep
-results/*
-!results/.gitkeep
-*.fhx
+data/*
+!data/README.md
+03 Transmittal/
 *.log
 
+# Python
 __pycache__/
 *.pyc
+*.egg-info/
+.pytest_cache/
 .venv/
+build/
+dist/
