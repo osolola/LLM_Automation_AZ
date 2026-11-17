@@ -90,11 +90,13 @@ def llm_flags(draft: SpecDraft, module: EquipmentModule, client: LLMClient, mode
 def review_draft(draft: SpecDraft, module: EquipmentModule, client: LLMClient, settings: Settings, *,
                  allow_same_family: bool = False) -> SpecDraft:
     """Return ``draft`` with deterministic flags first, then model flags, merged without duplicate ids."""
-    check_families(settings.model_generate, settings.model_review, allow_same=allow_same_family)
     det = module_flags(module) + draft_flags(draft, module)
-    model_flags = llm_flags(draft, module, client, settings.model_review, [f.summary for f in det])
+    model_flags: list[ReviewFlag] = []
+    if settings.model_review_enabled and module.kind == "em":   # the second-model review is written for equipment modules only
+        check_families(settings.model_generate, settings.model_review, allow_same=allow_same_family)
+        model_flags = llm_flags(draft, module, client, settings.model_review, [f.summary for f in det])
     merged: dict[str, ReviewFlag] = {}
     for f in [*det, *draft.flags, *model_flags]:
         merged.setdefault(f.id, f)
-    return draft.model_copy(update={"flags": list(merged.values()),
-                                    "model_versions": {**draft.model_versions, "review": settings.model_review}})
+    versions = {**draft.model_versions, **({"review": settings.model_review} if model_flags or (settings.model_review_enabled and module.kind == "em") else {})}
+    return draft.model_copy(update={"flags": list(merged.values()), "model_versions": versions})

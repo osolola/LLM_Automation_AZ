@@ -9,7 +9,9 @@ from src.schemas import EquipmentModule, Provenance, ReviewFlag, SpecDraft
 from src.verify.prose import verify_prose
 from src.verify.semantic import branch_sequence, first_match_stated, labels_in_order
 
-_MSG_TARGETS = ("'^/MSG1.CV'", "'^/MSG2.CV'", "'^/MSG_TYPE.CV'")
+# An equipment module sets its operator message through MSG1 / MSG2 / MSG_TYPE; a phase through P_MSG1 / P_MSG2 / P_MSG_TYPE1 and
+# counts every action it runs in P_ACT_IDX. None of those change the process, so an action that only writes them is "message only".
+_MSG_TARGETS = ("'^/MSG1.CV'", "'^/MSG2.CV'", "'^/MSG_TYPE.CV'", "'^/P_MSG1.CV'", "'^/P_MSG2.CV'", "'^/P_MSG_TYPE1.CV'", "'^/P_ACT_IDX.CV'")
 
 
 def is_message_only(expr: str) -> bool:
@@ -93,11 +95,54 @@ def unreferenced_commands(m: EquipmentModule) -> list[ReviewFlag]:
         for c in m.commands if c.block not in enabled]
 
 
-def module_flags(m: EquipmentModule) -> list[ReviewFlag]:
+def phase_flags(p) -> list[ReviewFlag]:
+    """Questions a reviewing engineer should be asked about a phase class, raised by code rules only."""
+    out: list[ReviewFlag] = []
+    placeholder = "Edit CND_DESC block for Description"
+    undescribed = [x for x in p.parameters if not x.description]
+    if undescribed:
+        out.append(ReviewFlag(
+            id="PARAM-NODESC", severity="question", category="empty_display", source="code",
+            summary=f"{len(undescribed)} of {len(p.parameters)} phase parameters have no description",
+            detail="No description in the export: " + ", ".join(x.name for x in undescribed) + ".",
+            provenance=[x.provenance for x in undescribed][:6],
+            question="Should these parameters carry a description in the configuration?"))
+    unused = [h for h in p.hold_conditions if not h.configured]
+    if unused:
+        out.append(ReviewFlag(
+            id="HOLD-UNUSED", severity="question", category="unused_slots", source="code",
+            summary=f"{len(p.hold_conditions) - len(unused)} of {len(p.hold_conditions)} hold conditions are configured",
+            detail="Not configured (the condition is the constant FALSE): " + ", ".join(h.slot for h in unused) + ".",
+            provenance=[Provenance(block_path="HOLD_CONDITIONS")],
+            question="Confirm that the unconfigured hold conditions are intentionally unused for this phase."))
+    dummy = [x for x in p.sentinels if x.configured and "#DUMMY#" in (x.monitored + (x.failed_ref or ""))]
+    if dummy:
+        out.append(ReviewFlag(
+            id="SENTINEL-DUMMY", severity="question", category="question", source="code",
+            summary="A linked sentinel monitor still points at a placeholder",
+            detail=", ".join(x.slot for x in dummy), provenance=[x.provenance for x in dummy],
+            question="Should these sentinel links point at a real equipment module?"))
+    for lg in p.logics:
+        if not lg.steps:
+            out.append(ReviewFlag(
+                id=f"EMPTY-{lg.name}", severity="question", category="question", source="code",
+                summary=f"{lg.name} has no steps", detail="The state logic contains no steps.", provenance=[lg.provenance],
+                question=f"Is it intended that {lg.name} does nothing?"))
+    if p.hold_conditions and all(h.description == placeholder for h in p.hold_conditions):
+        out.append(ReviewFlag(
+            id="HOLD-DESC", severity="question", category="empty_display", source="code",
+            summary="Every hold condition description is still the template text", detail=placeholder,
+            provenance=[Provenance(block_path="HOLD_CONDITIONS")], question="Should the hold conditions be described?"))
+    return out
+
+
+def module_flags(m) -> list[ReviewFlag]:
+    if m.kind == "phase":
+        return phase_flags(m)
     return duplicate_actions(m) + unused_slots(m) + empty_display(m) + unreferenced_commands(m)
 
 
-def draft_flags(draft: SpecDraft, m: EquipmentModule) -> list[ReviewFlag]:
+def draft_flags(draft: SpecDraft, m) -> list[ReviewFlag]:
     """Contradictions and omissions found by checking the draft against the extracted module."""
     out: list[ReviewFlag] = []
     for sec in draft.sections:
@@ -109,6 +154,8 @@ def draft_flags(draft: SpecDraft, m: EquipmentModule) -> list[ReviewFlag]:
                     summary=f"Section {sec.number} uses a {what} ({f.found}) that is not in the extracted configuration",
                     detail=f"Sentence: {f.sentence}", provenance=[Provenance(block_path="HEADER")],
                     question=f"Does {f.found} belong in this sentence? It does not appear in the configuration for this module."))
+    if m.kind == "phase":
+        return out + _phase_draft_flags(draft, m)
     s6 = next((s for s in draft.sections if s.number == "6.1.6"), None)
     if s6 is not None:
         seq = branch_sequence(s6)
@@ -142,4 +189,23 @@ def draft_flags(draft: SpecDraft, m: EquipmentModule) -> list[ReviewFlag]:
                     id=f"OMIT-CMD-{c.name}", severity="omission", category="omission", source="code",
                     summary=f"Command {c.name} is not described in 6.1.5", detail="All commands should be covered.",
                     provenance=[c.provenance], question=f"Should {c.name} be described in 6.1.5?"))
+    return out
+
+
+def _phase_draft_flags(draft: SpecDraft, p) -> list[ReviewFlag]:
+    """The draft must describe every state logic and say how the failure checks are ordered."""
+    out: list[ReviewFlag] = []
+    text = {s.number: " ".join(x.text for x in s.sentences) for s in draft.sections}
+    for lg in p.logics:
+        if not any(lg.name in t for t in text.values()):
+            out.append(ReviewFlag(id=f"OMIT-{lg.name}", severity="omission", category="omission", source="code",
+                                  summary=f"{lg.name} is not described", detail="All state logics should be covered.",
+                                  provenance=[lg.provenance], question=f"Should {lg.name} be described?"))
+    fail = text.get("6.1.8", "")
+    if p.fail_logic and not first_match_stated(fail):
+        out.append(ReviewFlag(id="FIRSTMATCH-6.1.8", severity="omission", category="omission", source="code",
+                              summary="The failure section does not say that evaluation stops at the first matching condition",
+                              detail="Only the first matching check sets the failure.",
+                              provenance=[Provenance(block_path="BATCH_EQUIPMENT_PHASE_CLASS/FAIL_EXPRESSION")],
+                              question="Should the section state that later checks are only reached when all earlier ones are false?"))
     return out

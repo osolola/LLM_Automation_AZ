@@ -177,7 +177,8 @@ def add_draft(doc, draft: SpecDraft, mode: ProvenanceMode = "endnote") -> None:
 
 
 def build_docx(draft: SpecDraft, out_path: Path, *, fhx_name: str, instances: str | None = None,
-               mode: ProvenanceMode = "endnote", merge_into: Path | None = None, today: date | None = None) -> tuple[Path, str]:
+               mode: ProvenanceMode = "endnote", merge_into: Path | None = None, today: date | None = None,
+               title: str | None = None) -> tuple[Path, str]:
     """Write the document. Returns ``(path, notice)``; ``notice`` explains a merge fallback, else is empty."""
     notice = ""
     if merge_into is not None and merge_into.exists():
@@ -191,7 +192,7 @@ def build_docx(draft: SpecDraft, out_path: Path, *, fhx_name: str, instances: st
         s.left_margin = s.right_margin = Inches(0.75)
         st = doc.styles["Normal"]
         st.font.name, st.font.size = STYLE["font"], Pt(STYLE["size_pt"])
-        _heading(doc, f"Detailed Design Specification, Section 6: {draft.module_name}", 1)
+        _heading(doc, title or f"Detailed Design Specification, Section 6: {draft.module_name}", 1)
     _header_footer(doc, fhx_name, instances, today or date.today())
     add_draft(doc, draft, mode)
     out_path.parent.mkdir(parents=True, exist_ok=True)

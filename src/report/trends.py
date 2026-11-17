@@ -144,5 +144,53 @@ def module_trends(m: EquipmentModule) -> list[Trend]:
     return out
 
 
-def compute_trends(rows: list[ParamRow] | None, module: EquipmentModule | None) -> list[Trend]:
+def phase_trends(ph) -> list[Trend]:
+    """Trends for a phase class: how its logics, parameters, hold conditions and failure checks are built."""
+    out: list[Trend] = []
+    rows, writes, allacts = [], Counter(), []
+    for lg in ph.logics:
+        acts = [a for s in lg.steps for a in s.actions]
+        allacts += acts
+        rows.append([lg.name, len(lg.steps), len(acts), sum(1 for a in acts if is_message_only(a.expression)),
+                     sum(1 for a in acts if a.confirm_expression), sum(1 for a in acts if a.delay_expression), len(lg.transitions)])
+        for a in acts:
+            writes.update(_TARGET.findall(a.expression))
+    n_msg = sum(1 for a in allacts if is_message_only(a.expression))
+    out.append(Trend("Phase logic", [
+        f"{len(ph.logics)} state logics contain {len(allacts)} actions in total. {n_msg} of them ({_pct(n_msg, len(allacts))}) only set operator messages; "
+        f"the other {len(allacts) - n_msg} do more than set messages.",
+    ], ["Logic", "Steps", "Actions", "Message-only actions", "With a confirm condition", "With a delay", "Transitions"], rows))
+    out.append(Trend("", [], ["Logic", "Actions"], [[r[0], r[2]] for r in rows]))
+    top = writes.most_common(8)
+    if top:
+        out.append(Trend("", ["The targets written most often by the phase logic:"], ["Target", "Times written"], [[k, n] for k, n in top]))
+
+    if ph.parameters:
+        by_dir, by_type, by_group = Counter(x.direction for x in ph.parameters), Counter(x.type for x in ph.parameters), Counter(x.group for x in ph.parameters)
+        out.append(Trend("Phase parameters", [
+            f"{len(ph.parameters)} parameters: " + ", ".join(f"{n} {k.lower()}" for k, n in by_dir.most_common()) + ". "
+            f"The most common type is {by_type.most_common(1)[0][0]} ({by_type.most_common(1)[0][1]}).",
+            f"{sum(1 for x in ph.parameters if not x.description)} of them have no description in the export.",
+        ], ["Type", "Parameters", "Share"], _dist(by_type, len(ph.parameters))))
+        out.append(Trend("", [], ["Group", "Parameters", "Share"], _dist(by_group, len(ph.parameters))))
+
+    used = [h for h in ph.hold_conditions if h.configured]
+    live = [x for x in ph.sentinels if x.configured]
+    out.append(Trend("Monitoring", [
+        f"{len(used)} of {len(ph.hold_conditions)} hold conditions ({_pct(len(used), len(ph.hold_conditions))}) are in use"
+        + (f" ({', '.join(h.slot for h in used)})" if used else "") + f"; {len(live)} sentinel monitors are linked"
+        + (f" ({', '.join(x.monitored for x in live)})" if live else "") + ".",
+    ]))
+    if ph.fail_logic:
+        fv = Counter(b.fail_value.strip("'").split(":")[-1] for b in ph.fail_logic)
+        depth = Counter(len(b.reached_via) for b in ph.fail_logic)
+        out.append(Trend("Failure logic", [
+            f"{len(ph.fail_logic)} checks are evaluated in order and only the first match sets the failure. The deepest check is nested {max(depth)} levels down.",
+        ], ["Failure value", "Checks"], [[k, n] for k, n in fv.most_common()]))
+    return out
+
+
+def compute_trends(rows: list[ParamRow] | None, module) -> list[Trend]:
+    if module is not None and module.kind == "phase":
+        return phase_trends(module)
     return (parameter_trends(rows) if rows else []) + (module_trends(module) if module else [])

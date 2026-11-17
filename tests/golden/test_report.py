@@ -109,9 +109,22 @@ def test_main_class_is_detected_from_the_real_export():
 
 
 def test_a_long_source_tag_list_is_shortened_in_the_pdf(module, rows, tmp_path):
-    from src.schemas import Provenance, Section, Sentence, SpecDraft
+    from src.schemas import Provenance, Section, Sentence
     d = reference_draft(module)
     many = Sentence(text="All six checks run in order.", provenance=[Provenance(block_path=f"MODULE_CLASS/FAIL_EXPRESSION/BRANCH_{i}") for i in range(1, 7)])
     d = d.model_copy(update={"sections": [Section(heading="Failure and Alarm Behavior", number="6.1.6", sentences=[many])]})
     text = squash(pdf_text(build_pdf(d, None, tmp_path / "t.pdf")))
     assert "BRANCH_1,MODULE_CLASS/FAIL_EXPRESSION/BRANCH_2,+4more" in text and "BRANCH_6" not in text
+
+
+def test_the_pdf_is_byte_identical_every_time_for_the_same_data(module, rows, chunk_dir, tmp_path, monkeypatch):
+    from src.generate.template import template_draft
+    monkeypatch.setenv("DDS_FIXED_DATE", "01-Jan-2027")
+    monkeypatch.setenv("DDS_FIXED_DATE", "01-Jan-2027")
+    store = ChunkStore(chunk_dir)
+    kw = dict(source_name="_EM-CIPDRN-CL.fhx", class_rows=rows, non_class_instances=embedded_parameter_instance_count(store))
+    flags = module_flags(module)
+    a = build_pdf(template_draft(module).model_copy(update={"flags": flags}), module, tmp_path / "a.pdf", **kw).read_bytes()
+    b = build_pdf(template_draft(module).model_copy(update={"flags": flags}), module, tmp_path / "b.pdf", **kw).read_bytes()
+    assert a == b and len(a) > 20_000
+    assert b"01-Jan-2027" in b"".join(p.extract_text().encode() for p in PdfReader(str(tmp_path / "a.pdf")).pages)
