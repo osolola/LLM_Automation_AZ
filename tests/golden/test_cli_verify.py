@@ -12,7 +12,7 @@ MOD = "_EM-CIPDRN-CL"
 
 
 def setup_data(tmp_path, chunk_dir):
-    shutil.copytree(chunk_dir, tmp_path / "chunks")
+    shutil.copytree(chunk_dir, tmp_path / "chunks" / MOD)
     (tmp_path / "extracted").mkdir()
     m = build_oracle(chunk_dir)
     p = tmp_path / "extracted" / f"{MOD}.json"

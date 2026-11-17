@@ -33,17 +33,20 @@ def test_parallel_extraction_equals_sequential_and_keeps_report_order(chunk_dir,
     assert par.ok and seq.ok
     assert par.module == seq.module
     assert [s.section for s in par.stats] == [s.section for s in seq.stats]
-    assert [s.section for s in par.stats][:2] == ["metadata", "enumeration"] and par.stats[-1].section == "fail_logic:6"
+    assert [s.section for s in par.stats][:2] == ["metadata", "enumeration"]
     assert [sn.path for sn in par.snaps] == [sn.path for sn in seq.snaps]
 
 
-def test_commands_never_start_before_the_enumeration_and_monitors_after_the_commands(chunk_dir, store, tmp_path):
+def test_every_call_is_small_and_independent_so_total_time_is_about_the_slowest_call(chunk_dir, store, tmp_path):
     fm = FakeModel(chunk_dir)
-    extract_module(store, fm.client(tmp_path), settings(6))
-    first = {s.split(":")[0] if s.startswith("command") else s: i for i, s in reversed(list(enumerate(fm.calls)))}
-    assert first["enumeration"] < first["command"]
-    last_command = max(i for i, s in enumerate(fm.calls) if s.startswith("command"))
-    assert fm.calls.index("monitors") > last_command
+    prompts = []
+    orig = fm.answer
+    fm.answer = lambda p: (prompts.append(p) if True else None) or orig(p)
+    res = extract_module(store, fm.client(tmp_path), settings(6))
+    assert res.ok
+    assert len(prompts) == 22                       # 7 action batches + 3 transitions + 6 fail branches + 6 single sections
+    assert max(len(p) for p in prompts if "transcribe a batch of actions" in p) < 9000
+    assert not any("transcribe one command composite" in p for p in prompts)
 
 
 def test_monitors_prompt_uses_the_small_chunk_and_provenance_still_resolves(chunk_dir, store):
@@ -60,7 +63,7 @@ def test_parallel_generation_keeps_section_and_paragraph_order(chunk_dir, tmp_pa
     m = build_oracle(chunk_dir)
     one = generate_draft(m, FakeWriter(m).client(tmp_path / "a"), settings(1))
     many = generate_draft(m, FakeWriter(m).client(tmp_path / "b"), settings(6))
-    strip = lambda d: [(s.number, [(x.text, x.paragraph) for x in s.sentences]) for s in d.sections]  # noqa: E731
+    strip = lambda d: [(s.number, [(x.text, x.paragraph) for x in s.sentences]) for s in d.sections]
     assert strip(one) == strip(many) and [f.id for f in one.flags] == [f.id for f in many.flags]
 
 
@@ -102,17 +105,13 @@ def test_the_page_tells_you_when_the_server_is_not_running():
     assert "uv run dds serve" in html and "/health" in html and "failedPolls" in html
 
 
-def test_monitors_are_told_the_real_command_names_even_when_the_model_got_them_wrong(chunk_dir, store, tmp_path):
-    """Regression: the enablers hint was built from the model's wrong names ('COMMAND_00001'), so enabled_by came back wrong."""
-    def wrong_name(payload):
-        payload["name"] = "Run Composite for Command Driven EM"
-        return payload
-
-    fm = FakeModel(chunk_dir, tamper={f"command:COMMAND_0000{i}": wrong_name for i in range(3)})
+def test_command_names_and_the_monitor_hint_come_from_code(chunk_dir, store, tmp_path):
+    """The model never supplies a command name or the enabling commands; both are worked out by code from the source."""
+    fm = FakeModel(chunk_dir)
     seen = []
     orig = fm.answer
     fm.answer = lambda p: (seen.append(p) if "32 monitor slots" in p else None) or orig(p)
     res = extract_module(store, fm.client(tmp_path), settings(4))
     assert res.ok and [c.name for c in res.module.commands] == ["HOLD", "CLOSED", "CIP"]
     assert '"HM_01": ["CLOSED", "CIP"]' in seen[0]
-    assert {s.path for s in res.snaps} >= {"commands[0].name", "commands[1].name", "commands[2].name"}
+    assert not any(s.path.endswith(".name") for s in res.snaps)

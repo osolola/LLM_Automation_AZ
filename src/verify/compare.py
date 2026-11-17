@@ -5,11 +5,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from src.schemas import EquipmentModule
 from src.verify.report import VerifyReport
 
 _KEYS = {"commands": "block", "steps": "name", "actions": "id", "transitions": "name", "alarms": "parameter",
-         "monitors": "slot", "history": "parameter", "embedded_modules": "name", "fail_logic": "order"}
+         "monitors": "slot", "history": "parameter", "embedded_modules": "name", "fail_logic": "order",
+         "logics": "name", "parameters": "name", "hold_conditions": "slot", "sentinels": "slot", "phase_references": "name"}
 _FLAT_FIELDS = {"condition", "fail_value", "failure_text", "reached_via"}
 
 
@@ -66,10 +66,12 @@ def _diff(a: Any, b: Any, path: str, field: str, r: VerifyReport) -> None:
         r.check(_n(a, flat) == _n(b, flat), "oracle", path, repr(b), repr(a))
 
 
-def compare_to_oracle(module: EquipmentModule, oracle: EquipmentModule) -> VerifyReport:
+def compare_to_oracle(module, oracle) -> VerifyReport:
+    """Diff two specs of the same kind (equipment modules or phase classes)."""
     r = VerifyReport()
     ma, mb = _scrub(module.model_dump()), _scrub(oracle.model_dump())
-    ma["enumeration"] = {str(k): v for k, v in ma["enumeration"].items()}
-    mb["enumeration"] = {str(k): v for k, v in mb["enumeration"].items()}
+    for m in (ma, mb):
+        if "enumeration" in m:
+            m["enumeration"] = {str(k): v for k, v in m["enumeration"].items()}
     _diff(ma, mb, "module", "", r)
     return r

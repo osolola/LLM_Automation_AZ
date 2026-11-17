@@ -45,31 +45,58 @@ def _settings_for(model: str) -> Settings:
 
 
 def task_a(ctx: Ctx, model: str) -> dict:
-    """Extract the three commands. ``raw`` is what the model alone produced, ``after_snap`` is what reaches the document."""
-    enum = json.dumps(ctx.oracle.enumeration)
-    got: list[Command] = []
-    first_ok = retries = 0
-    entries = sorted((e for e in ctx.store.entries if re.fullmatch(r"COMMAND_\d+", e.name)), key=lambda e: e.name)
-    for e in entries:
-        prompt = build_prompt("command", Command, e.name, ctx.store.text(e), ENUMERATION=enum)
+    """Extract the commands exactly as the pipeline does (small parallel calls). ``raw`` is the model alone; the other is what reaches the document."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from src.extract.steps import ActionsOut, TransitionsOut, assemble_command, command_plans
+
+    plans = command_plans(ctx.store)
+    calls: list = []
+    for pl in plans:
+        calls.append((pl.block, "transitions", None, build_prompt("transitions", TransitionsOut, pl.block, pl.transitions_text, BLOCK=pl.block), TransitionsOut))
+        for st in pl.steps:
+            for ba in st.batches:
+                calls.append((pl.block, "actions", (st.name, ba.index), build_prompt(
+                    "step", ActionsOut, pl.block, ba.text, BLOCK=pl.block, STEP=st.name, BATCH=str(ba.index + 1), BATCHES=str(len(st.batches)),
+                    ACTION_IDS=", ".join(ba.action_ids)), ActionsOut))
+
+    def one(c):
         try:
-            cmd, _, attempts = complete_validated(ctx.client, prompt, model=model, schema=Command, stage="bakeoff:A")
+            obj, _, attempts = complete_validated(ctx.client, c[3], model=model, schema=c[4], stage="bakeoff:A", reasoning_effort="low")
+            return obj, attempts
         except ExtractionFailed as exc:
-            retries += len(exc.attempts) - 1
+            return None, len(exc.attempts)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(one, calls))
+    retries = sum(a - 1 for _, a in results)
+    by_cmd: dict[str, dict] = {pl.block: {"trans": None, "batches": {}, "first": True} for pl in plans}
+    for c, (obj, att) in zip(calls, results):
+        d = by_cmd[c[0]]
+        if c[1] == "transitions":
+            d["trans"] = obj
+        else:
+            d["batches"][c[2]] = obj
+        d["first"] = d["first"] and att == 1 and obj is not None
+    got: list[Command] = []
+    first_ok = 0
+    enum = ctx.oracle.enumeration
+    for pl in plans:
+        d = by_cmd[pl.block]
+        if d["trans"] is None or any(v is None for v in d["batches"].values()):
             continue
-        retries += attempts - 1
+        cmd = assemble_command(pl, enum, d["batches"], d["trans"])
         got.append(cmd)
-        bad = [f for f in verify_extraction(ctx.oracle.model_copy(update={"commands": [cmd]}), ctx.store).failures
-               if f.field_path.startswith("commands[0]")]
-        first_ok += attempts == 1 and not bad
-    n = len(entries)
+        bad = [f for f in verify_extraction(ctx.oracle.model_copy(update={"commands": [cmd]}), ctx.store).failures if f.field_path.startswith("commands[0]")]
+        first_ok += d["first"] and not bad
+    n = len(plans)
     raw_cov = verify_coverage(ctx.oracle.model_copy(update={"commands": got}), ctx.key)
     snapped, snaps = snap_commands(got, ctx.oracle.commands)
     snap_cov = verify_coverage(ctx.oracle.model_copy(update={"commands": snapped}), ctx.key)
     return {"extraction_accuracy_raw": M.extraction_accuracy(raw_cov, "commands", "count.commands"),
             "extraction_accuracy": M.extraction_accuracy(snap_cov, "commands", "count.commands"),
             "snapped_fields": len(snaps), "verbatim_pass_first_attempt_raw": first_ok / n,
-            "coverage_commands": len(got) / n, "retries": retries}
+            "coverage_commands": len(got) / n, "retries": retries, "calls": len(calls)}
 
 
 def task_b(ctx: Ctx, model: str) -> dict:

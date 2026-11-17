@@ -113,6 +113,7 @@ class FailLogicBranch(Strict):
 
 
 class EquipmentModule(Strict):
+    kind: Literal["em"] = "em"
     metadata: ClassMetadata
     enumeration: dict[int, str]
     commands: list[Command]

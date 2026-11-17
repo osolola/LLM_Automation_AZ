@@ -9,10 +9,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from src.ingest.splitter import RawBlock, children, decode_string, read_props, split_blocks, string_literals
+from src.ingest.sfc import build_steps_and_transitions, read_sfc
+from src.ingest.splitter import RawBlock, children, decode_string, read_props, split_blocks
 from src.ingest.store import ChunkStore
 from src.schemas import (
-    Action,
     Alarm,
     ClassMetadata,
     Command,
@@ -22,8 +22,6 @@ from src.schemas import (
     HistorySetting,
     Monitor,
     Provenance,
-    Step,
-    Transition,
 )
 from src.verify.stparse import fail_branches
 
@@ -75,38 +73,12 @@ def build_enumeration(store: ChunkStore) -> tuple[dict[int, str], str]:
 def build_commands(store: ChunkStore, enumeration: dict[int, str]) -> list[Command]:
     out: list[Command] = []
     for e in sorted((e for e in store.entries if re.fullmatch(r"COMMAND_\d+", e.name)), key=lambda e: e.name):
-        text, blocks = _blocks(store, e.name)
-        d = next(b for b in blocks if b.keyword == "FUNCTION_BLOCK_DEFINITION")
-        kids = children(d, text)
-        sfc = next(k for k in kids if k.keyword == "SFC_ALGORITHM")
-        initial = read_props(sfc, text).get("INITIAL_STEP", "")
-        enabled = next((_value_props(k, text).get("CV") for k in kids
-                        if k.keyword == "ATTRIBUTE_INSTANCE" and k.name == "ENABLED"), "T")
-        steps, transitions = [], []
-        for k in children(sfc, text):
-            if k.keyword == "STEP":
-                actions = []
-                for a in children(k, text):
-                    if a.keyword != "ACTION":
-                        continue
-                    ap = read_props(a, text)
-                    delay = ap.get("DELAY_EXPRESSION")
-                    path = f"{e.name}/{k.name}/{a.name}"
-                    actions.append(Action(
-                        id=a.name, description=ap.get("DESCRIPTION", ""), qualifier=ap.get("QUALIFIER", ""),
-                        expression=ap.get("EXPRESSION", ""), confirm_expression=ap.get("CONFIRM_EXPRESSION") or None,
-                        delay_expression=delay or None, provenance=_prov(store, path, f'ACTION NAME="{a.name}"', f'STEP NAME="{k.name}"')))
-                steps.append(Step(name=k.name, description=read_props(k, text).get("DESCRIPTION", ""),
-                                  is_initial=k.name == initial, actions=actions,
-                                  provenance=_prov(store, f"{e.name}/{k.name}", f'STEP NAME="{k.name}"')))
-            elif k.keyword == "TRANSITION":
-                tp = read_props(k, text)
-                transitions.append(Transition(name=k.name, description=tp.get("DESCRIPTION", ""),
-                                              expression=tp.get("EXPRESSION", ""),
-                                              provenance=_prov(store, f"{e.name}/{k.name}", f'TRANSITION NAME="{k.name}"')))
+        src = read_sfc(store, e)
+        assert src is not None, f"{e.name} has no SFC"
+        steps, transitions = build_steps_and_transitions(store, src, e.name)
         n = int(e.name.split("_")[1])
-        out.append(Command(name=enumeration[n], block=e.name, enum_value=n, enabled_default=_bool(enabled), steps=steps,
-                           transitions=transitions, provenance=_prov(store, e.name)))
+        out.append(Command(name=enumeration[n], block=e.name, enum_value=n, enabled_default=_bool(src.enabled_cv or "T"),
+                           steps=steps, transitions=transitions, provenance=_prov(store, e.name)))
     return out
 
 
@@ -176,9 +148,15 @@ def build_monitors(store: ChunkStore, commands: list[Command]) -> list[Monitor]:
     return out
 
 
-def build_fail_logic(store: ChunkStore) -> list[FailLogicBranch]:
+def fail_expression(store: ChunkStore) -> str:
+    """The full FAIL_EXPRESSION text. FHX splits long strings into adjacent literals; read_props joins them."""
     text = store.text(store.by_name("FAIL_EXPRESSION"))
-    expr = decode_string(string_literals(text)[1])
+    (inst,) = split_blocks(text)
+    return _value_props(inst, text)["EXPRESSION"]
+
+
+def build_fail_logic(store: ChunkStore) -> list[FailLogicBranch]:
+    expr = fail_expression(store)
     out = []
     for i, b in enumerate(fail_branches(expr), 1):
         out.append(FailLogicBranch(order=i, condition=b["condition"], fail_value=b["fail_value"],
@@ -187,9 +165,12 @@ def build_fail_logic(store: ChunkStore) -> list[FailLogicBranch]:
     return out
 
 
-def build_oracle(chunk_dir: Path) -> EquipmentModule:
-    """Build the full :class:`EquipmentModule` from ``chunk_dir`` using code only."""
+def build_oracle(chunk_dir: Path):
+    """Build the full spec from ``chunk_dir`` using code only: an :class:`EquipmentModule`, or a :class:`PhaseClass` for a phase."""
     store = ChunkStore(chunk_dir)
+    if store.kind == "phase":
+        from src.verify.oracle_phase import build_phase
+        return build_phase(store)
     enumeration, _ = build_enumeration(store)
     commands = build_commands(store, enumeration)
     return EquipmentModule(

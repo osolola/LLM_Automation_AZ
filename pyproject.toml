@@ -13,11 +13,11 @@ dependencies = [
     "fastapi>=0.156.0",
     "uvicorn>=0.54.0",
     "reportlab>=5.1.0",
+    "pypdf>=6.21.2",     # reads uploaded PDFs for the chat
 ]
 
 [dependency-groups]
 dev = [
-    "pypdf>=6.21.2",
     "pytest",
     "ruff",
 ]

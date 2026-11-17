@@ -37,6 +37,7 @@ def complete_validated(
     system: str | None = None,
     stage: str = "",
     max_attempts: int = 3,
+    reasoning_effort: str | None = None,
 ) -> tuple[M, LLMResponse, int]:
     """Call the model until its output validates against ``schema``.
 
@@ -49,7 +50,7 @@ def complete_validated(
     attempts: list[Attempt] = []
     current = prompt
     for n in range(1, max_attempts + 1):
-        resp = client.complete(current, model=model, schema=schema, system=system, stage=stage, attempt=n)
+        resp = client.complete(current, model=model, schema=schema, system=system, stage=stage, attempt=n, reasoning_effort=reasoning_effort)
         try:
             if resp.parsed is None:
                 raise ValueError("response was not valid JSON")

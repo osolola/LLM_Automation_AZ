@@ -27,6 +27,7 @@ class ChunkStore:
         payload = json.loads((self.dir / "index.json").read_text(encoding="utf-8"))
         self.source: str = payload["source"]
         self.class_name: str = payload["class"]
+        self.kind: str = payload.get("kind", "em")   # "em" or "phase"; older chunk folders are all EM
         self.entries: list[ChunkEntry] = [
             ChunkEntry(e["name"], e["keyword"], e["role"], e["file"], e["lines"], e["start_line"], e["end_line"],
                        tuple(e.get("aliases", ())))

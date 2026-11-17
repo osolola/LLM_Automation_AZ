@@ -77,3 +77,25 @@ def test_command_names_come_from_the_enumeration_not_the_model():
     assert [(s.path, s.model_value, s.source_value) for s in snaps] == [("commands[0].name", "Run Composite for CLOSED Command", "CLOSED")]
     unknown = cmd("x").model_copy(update={"name": "whatever", "enum_value": 77})
     assert enforce_command_names([unknown], enum)[0][0].name == "whatever"      # not in the table: left for verification
+
+
+def test_a_double_escaped_value_is_repaired_when_undoing_the_escaping_gives_the_source():
+    from src.extract.snap import Snap, _snap
+
+    out: list[Snap] = []
+    source = "'^/MSG1.CV' := \"Enable SM\";\n'^/MSG2.CV' := \"\";"
+    model = source.replace('"', '\\"').replace("\n", "\\n")          # what the model wrote: literal backslashes
+    assert model != source and "\\n" in model
+    assert _snap("x", model, source, False, out, 0.95) == source and out and out[0].ratio == 1.0
+    out.clear()
+    assert _snap("x", model.replace("Enable", "Disable"), source, False, out, 0.95) != source     # a genuinely different value is left alone
+
+
+def test_junk_answers_are_not_plausible_but_near_copies_and_escapes_are():
+    from src.extract.phase_runner import _plausible
+
+    src = "'^/P_ACT_IDX.CV' := 0;\n'^/P_MSG1.CV' := \"\";"
+    assert not _plausible("^^", src)
+    assert _plausible(src, src)
+    assert _plausible("'^/P_ACT_IDX.CV' := 0;\\n'^/P_MSG1.CV' := \\\"\\\";", src)   # double escaping is repaired by snapping
+    assert _plausible(None, src)

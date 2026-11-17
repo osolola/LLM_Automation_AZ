@@ -109,6 +109,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "pydantic" },
+    { name = "pypdf" },
     { name = "python-docx" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
@@ -119,7 +120,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "pypdf" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -129,6 +129,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.156.0" },
     { name = "httpx" },
     { name = "pydantic", specifier = ">=2" },
+    { name = "pypdf", specifier = ">=6.21.2" },
     { name = "python-docx" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
@@ -139,7 +140,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "pypdf", specifier = ">=6.21.2" },
     { name = "pytest" },
     { name = "ruff" },
 ]

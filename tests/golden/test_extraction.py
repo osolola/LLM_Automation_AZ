@@ -46,7 +46,8 @@ def test_pipeline_runs_and_retries_bad_json(extracted):
     branch_stats = [s for k, s in stats.items() if k.startswith("fail_logic:")]
     assert len(branch_stats) == 6 and all(s.model == SETTINGS.model_logic for s in branch_stats)   # one call per branch
     assert all(s.model == SETTINGS.model_extract for k, s in stats.items() if not k.startswith("fail_logic:"))
-    assert sorted(k for k in stats if k.startswith("command:")) == ["command:COMMAND_00000", "command:COMMAND_00001", "command:COMMAND_00002"]
+    assert sorted(k for k in stats if k.startswith("transitions:")) == ["transitions:COMMAND_00000", "transitions:COMMAND_00001", "transitions:COMMAND_00002"]
+    assert sum(k.startswith("actions:") for k in stats) == 7 and "embedded" in stats    # one call per batch of actions, one for all embedded modules
 
 
 def test_extracted_module_passes_all_verification(extracted, store, chunk_dir):
@@ -145,13 +146,16 @@ def test_a_model_that_never_returns_json_fails_the_section(chunk_dir, store, tmp
 
 
 def test_near_copies_are_snapped_to_the_source_and_logged(chunk_dir, store, tmp_path):
-    def shorten(payload):
-        a = payload["steps"][1]["actions"][1]
+    def one_char(payload):
+        a = payload["actions"][1]
         a["expression"] = a["expression"].replace("CIP_DRN_VLV/CLOSE", "CIP_DRN_VLX/CLOSE")      # one character
-        payload["steps"][0]["actions"][0]["expression"] = payload["steps"][0]["actions"][0]["expression"].replace("=====", "==")
         return payload
 
-    fm = FakeModel(chunk_dir, tamper={"command:COMMAND_00002": shorten})
+    def banner(payload):
+        payload["actions"][0]["expression"] = payload["actions"][0]["expression"].replace("=====", "==")
+        return payload
+
+    fm = FakeModel(chunk_dir, tamper={"actions:COMMAND_00002/S0010#0": one_char, "actions:COMMAND_00002/S0000#0": banner})
     res = extract_module(store, fm.client(tmp_path), SETTINGS)
     paths = {sn.path for sn in res.snaps}
     assert "commands[2].steps[1].actions[1].expression" in paths
@@ -164,12 +168,30 @@ def test_near_copies_are_snapped_to_the_source_and_logged(chunk_dir, store, tmp_
 
 def test_missing_or_different_values_are_not_snapped_and_still_fail_verification(chunk_dir, store, tmp_path):
     def damage(payload):
-        payload["steps"][1]["actions"][1]["confirm_expression"] = None            # omission
-        payload["steps"][1]["actions"][1]["expression"] = "'^/OTHER/THING.CV' := 5;"   # a different value
+        payload["actions"][1]["confirm_expression"] = None            # omission
+        payload["actions"][1]["expression"] = "'^/OTHER/THING.CV' := 5;"   # a different value
         return payload
 
-    res = extract_module(store, FakeModel(chunk_dir, tamper={"command:COMMAND_00002": damage}).client(tmp_path), SETTINGS)
+    res = extract_module(store, FakeModel(chunk_dir, tamper={"actions:COMMAND_00002/S0010#0": damage}).client(tmp_path), SETTINGS)
     assert not any(sn.path.startswith("commands[2].steps[1].actions[1]") for sn in res.snaps)
     rep = full_report(res.module, store, chunk_dir)
     assert not rep.passed
     assert any(f.field_path == "commands[2].steps[1].actions[1].expression" for f in rep.failures)
+
+
+def test_the_model_may_write_comments_as_empty_placeholders_and_code_restores_the_source(chunk_dir, store, tmp_path):
+    """Speed: the model skips comment banners ('(**)'); the exact source comments come back from the source."""
+    import re
+
+    def strip_comments(payload):
+        for a in payload["actions"]:
+            a["expression"] = re.sub(r"\(\*.*?\*\)", "(**)", a["expression"], flags=re.DOTALL)
+        return payload
+
+    tamper = {f"actions:COMMAND_0000{i}/S00{j}0#0": strip_comments for i in range(3) for j in range(3)}
+    res = extract_module(store, FakeModel(chunk_dir, tamper=tamper).client(tmp_path), SETTINGS)
+    assert res.ok and any(sn.path.endswith(".expression") and "(**)" in sn.model_value for sn in res.snaps)
+    rep = full_report(res.module, store, chunk_dir)
+    assert rep.passed, [f.field_path for f in rep.failures[:5]]
+    hold_a = res.module.commands[0].steps[0].actions[0].expression
+    assert "End of Code" in hold_a or "Clear OAR" in hold_a and "(**)" not in hold_a

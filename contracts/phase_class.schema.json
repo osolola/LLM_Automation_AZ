@@ -1,0 +1,668 @@
+{
+  "$defs": {
+    "Action": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "qualifier": {
+          "title": "Qualifier",
+          "type": "string"
+        },
+        "expression": {
+          "title": "Expression",
+          "type": "string"
+        },
+        "confirm_expression": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Confirm Expression"
+        },
+        "delay_expression": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Delay Expression"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "id",
+        "description",
+        "qualifier",
+        "expression",
+        "confirm_expression",
+        "delay_expression",
+        "provenance"
+      ],
+      "title": "Action",
+      "type": "object"
+    },
+    "Alarm": {
+      "additionalProperties": false,
+      "properties": {
+        "parameter": {
+          "title": "Parameter",
+          "type": "string"
+        },
+        "priority": {
+          "title": "Priority",
+          "type": "string"
+        },
+        "alarm_type": {
+          "title": "Alarm Type",
+          "type": "string"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "alm_attr": {
+          "title": "Alm Attr",
+          "type": "string"
+        },
+        "param1": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Param1"
+        },
+        "param2": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Param2"
+        },
+        "exposed": {
+          "title": "Exposed",
+          "type": "boolean"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "parameter",
+        "priority",
+        "alarm_type",
+        "enabled",
+        "alm_attr",
+        "param1",
+        "param2",
+        "exposed",
+        "provenance"
+      ],
+      "title": "Alarm",
+      "type": "object"
+    },
+    "FailLogicBranch": {
+      "additionalProperties": false,
+      "properties": {
+        "order": {
+          "title": "Order",
+          "type": "integer"
+        },
+        "condition": {
+          "title": "Condition",
+          "type": "string"
+        },
+        "fail_value": {
+          "title": "Fail Value",
+          "type": "string"
+        },
+        "failure_text": {
+          "title": "Failure Text",
+          "type": "string"
+        },
+        "reached_via": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reached Via",
+          "type": "array"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "order",
+        "condition",
+        "fail_value",
+        "failure_text",
+        "reached_via",
+        "provenance"
+      ],
+      "title": "FailLogicBranch",
+      "type": "object"
+    },
+    "HistorySetting": {
+      "additionalProperties": false,
+      "properties": {
+        "parameter": {
+          "title": "Parameter",
+          "type": "string"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "sample_period_seconds": {
+          "title": "Sample Period Seconds",
+          "type": "integer"
+        },
+        "record_at_least_every_minutes": {
+          "title": "Record At Least Every Minutes",
+          "type": "integer"
+        },
+        "compression_enabled": {
+          "title": "Compression Enabled",
+          "type": "boolean"
+        },
+        "data_characteristic": {
+          "title": "Data Characteristic",
+          "type": "string"
+        },
+        "data_representation": {
+          "title": "Data Representation",
+          "type": "string"
+        },
+        "deviation_limit": {
+          "title": "Deviation Limit",
+          "type": "number"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "parameter",
+        "enabled",
+        "sample_period_seconds",
+        "record_at_least_every_minutes",
+        "compression_enabled",
+        "data_characteristic",
+        "data_representation",
+        "deviation_limit",
+        "provenance"
+      ],
+      "title": "HistorySetting",
+      "type": "object"
+    },
+    "HoldCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "slot": {
+          "title": "Slot",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Description"
+        },
+        "expression": {
+          "title": "Expression",
+          "type": "string"
+        },
+        "configured": {
+          "title": "Configured",
+          "type": "boolean"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "slot",
+        "description",
+        "expression",
+        "configured",
+        "provenance"
+      ],
+      "title": "HoldCondition",
+      "type": "object"
+    },
+    "PhaseMetadata": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "category": {
+          "title": "Category",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "partners": {
+          "title": "Partners",
+          "type": "integer"
+        },
+        "electronic_signature_policy": {
+          "title": "Electronic Signature Policy",
+          "type": "string"
+        },
+        "last_modified_by": {
+          "title": "Last Modified By",
+          "type": "string"
+        },
+        "last_modified_at": {
+          "title": "Last Modified At",
+          "type": "string"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "name",
+        "category",
+        "description",
+        "partners",
+        "electronic_signature_policy",
+        "last_modified_by",
+        "last_modified_at",
+        "provenance"
+      ],
+      "title": "PhaseMetadata",
+      "type": "object"
+    },
+    "PhaseParameter": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string"
+        },
+        "direction": {
+          "title": "Direction",
+          "type": "string"
+        },
+        "group": {
+          "title": "Group",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Description"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "direction",
+        "group",
+        "description",
+        "provenance"
+      ],
+      "title": "PhaseParameter",
+      "type": "object"
+    },
+    "PhaseReference": {
+      "additionalProperties": false,
+      "description": "A phase class named in the logic (e.g. ``'^/CLASS.CV' = \"PH-PROD-INOC\"``). The export has no partner list.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "referenced_in": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Referenced In",
+          "type": "array"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "name",
+        "referenced_in",
+        "provenance"
+      ],
+      "title": "PhaseReference",
+      "type": "object"
+    },
+    "Provenance": {
+      "additionalProperties": false,
+      "description": "Pointer into a chunk file.\n\n``block_path`` is ``<chunk id>/<child>/...``, e.g. ``COMMAND_00002/S0010/A0020``. The first\nsegment is the chunk id from ``data/chunks/index.json``. Line numbers are 1-based source-file\nlines and are filled in by code, not by the model.",
+      "properties": {
+        "block_path": {
+          "title": "Block Path",
+          "type": "string"
+        },
+        "chunk_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chunk File"
+        },
+        "start_line": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start Line"
+        },
+        "end_line": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Line"
+        }
+      },
+      "required": [
+        "block_path"
+      ],
+      "title": "Provenance",
+      "type": "object"
+    },
+    "SentinelLink": {
+      "additionalProperties": false,
+      "properties": {
+        "slot": {
+          "title": "Slot",
+          "type": "string"
+        },
+        "monitored": {
+          "title": "Monitored",
+          "type": "string"
+        },
+        "condition_ref": {
+          "title": "Condition Ref",
+          "type": "string"
+        },
+        "failed_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Failed Ref"
+        },
+        "configured": {
+          "title": "Configured",
+          "type": "boolean"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "slot",
+        "monitored",
+        "condition_ref",
+        "failed_ref",
+        "configured",
+        "provenance"
+      ],
+      "title": "SentinelLink",
+      "type": "object"
+    },
+    "SfcLogic": {
+      "additionalProperties": false,
+      "description": "One of the phase's state logics: a function block whose definition is a Sequential Function Chart.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "definition": {
+          "title": "Definition",
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "title": "Steps",
+          "type": "array"
+        },
+        "transitions": {
+          "items": {
+            "$ref": "#/$defs/Transition"
+          },
+          "title": "Transitions",
+          "type": "array"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "definition",
+        "steps",
+        "transitions",
+        "provenance"
+      ],
+      "title": "SfcLogic",
+      "type": "object"
+    },
+    "Step": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "is_initial": {
+          "title": "Is Initial",
+          "type": "boolean"
+        },
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/Action"
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "is_initial",
+        "actions",
+        "provenance"
+      ],
+      "title": "Step",
+      "type": "object"
+    },
+    "Transition": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "expression": {
+          "title": "Expression",
+          "type": "string"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "expression",
+        "provenance"
+      ],
+      "title": "Transition",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "const": "phase",
+      "default": "phase",
+      "title": "Kind",
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/$defs/PhaseMetadata"
+    },
+    "parameters": {
+      "items": {
+        "$ref": "#/$defs/PhaseParameter"
+      },
+      "title": "Parameters",
+      "type": "array"
+    },
+    "logics": {
+      "items": {
+        "$ref": "#/$defs/SfcLogic"
+      },
+      "title": "Logics",
+      "type": "array"
+    },
+    "fail_logic": {
+      "items": {
+        "$ref": "#/$defs/FailLogicBranch"
+      },
+      "title": "Fail Logic",
+      "type": "array"
+    },
+    "hold_conditions": {
+      "items": {
+        "$ref": "#/$defs/HoldCondition"
+      },
+      "title": "Hold Conditions",
+      "type": "array"
+    },
+    "sentinels": {
+      "items": {
+        "$ref": "#/$defs/SentinelLink"
+      },
+      "title": "Sentinels",
+      "type": "array"
+    },
+    "phase_references": {
+      "items": {
+        "$ref": "#/$defs/PhaseReference"
+      },
+      "title": "Phase References",
+      "type": "array"
+    },
+    "alarms": {
+      "items": {
+        "$ref": "#/$defs/Alarm"
+      },
+      "title": "Alarms",
+      "type": "array"
+    },
+    "history": {
+      "items": {
+        "$ref": "#/$defs/HistorySetting"
+      },
+      "title": "History",
+      "type": "array"
+    }
+  },
+  "required": [
+    "metadata",
+    "parameters",
+    "logics",
+    "fail_logic",
+    "hold_conditions",
+    "sentinels",
+    "phase_references",
+    "alarms",
+    "history"
+  ],
+  "title": "PhaseClass",
+  "type": "object"
+}

@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import json
-import re
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from pydantic import BaseModel
 
 from src.config import Settings
+from src.extract.snap import Snap, snap_module
+from src.extract.steps import ActionsOut, TransitionsOut, assemble_command, command_plans
 from src.ingest.store import ChunkEntry, ChunkStore
 from src.llm.client import LLMClient
 from src.llm.retry import ExtractionFailed, complete_validated
@@ -28,9 +29,13 @@ from src.schemas import (
     Provenance,
 )
 from src.schemas.source import Strict
-from src.extract.snap import Snap, enforce_command_names, snap_module
-from src.ingest.splitter import decode_string, string_literals
-from src.verify.oracle import build_commands, build_enumeration, build_fail_logic, monitor_enablers
+from src.verify.oracle import (
+    build_commands,
+    build_enumeration,
+    build_fail_logic,
+    fail_expression,
+    monitor_enablers,
+)
 from src.verify.stparse import fail_branches
 
 PROMPTS = Path(__file__).parent / "prompts"
@@ -81,7 +86,7 @@ class SectionStat:
 
 @dataclass
 class ExtractionResult:
-    module: EquipmentModule | None
+    module: object | None            # an EquipmentModule, or a PhaseClass from phase_runner
     stats: list[SectionStat] = field(default_factory=list)
     snaps: list[Snap] = field(default_factory=list)  # values replaced by the exact source text (audit trail)
 
@@ -138,7 +143,7 @@ def fill_provenance(m: EquipmentModule, store: ChunkStore) -> EquipmentModule:
 
 def fail_branch_specs(store: ChunkStore) -> list[dict]:
     """Code-derived branch structure of FAIL_EXPRESSION: text, enclosing conditions and order of each branch."""
-    return fail_branches(decode_string(string_literals(store.text(store.by_name("FAIL_EXPRESSION")))[1]))
+    return fail_branches(fail_expression(store))
 
 
 # ---- the extraction run -----------------------------------------------------------------------------
@@ -149,27 +154,32 @@ def extract_module(
     settings: Settings,
     progress: Callable[[SectionStat], None] | None = None,
 ) -> ExtractionResult:
-    """Run every extraction section, in parallel where sections do not depend on each other.
+    """Read the whole class with many small, independent model calls running together.
 
-    Dependencies: commands need the enumeration, monitors need the commands. A section that fails all attempts is
-    recorded and the run continues. ``progress`` is called (from worker threads, one at a time) as each section ends.
+    Code splits the work: each command becomes one call per batch of actions plus one for its transitions, the fail logic
+    one call per branch, all embedded modules one call. Every call goes into a single pool (biggest first) and the module is
+    put together at the end, so total time is about the slowest single call. A call that fails all attempts is recorded and
+    the run continues. ``progress`` is called, one at a time, as each section ends.
     """
     stats: list[SectionStat] = []
     lock = threading.Lock()
     ent = store.by_name
     em = settings.model_extract
-    cmd_entries = sorted((e for e in store.entries if re.fullmatch(r"COMMAND_\d+", e.name)), key=lambda e: e.name)
-    emb_entries = [e for e in store.entries if e.role == "sub" and e.keyword == "MODULE_BLOCK"]
+    effort = settings.reasoning_extract or None
+    plans = command_plans(store)
     specs = fail_branch_specs(store)  # structure by code, text by the model
-    # the order sections are reported in, whatever order they finish in
-    order = ["metadata", "enumeration", *(f"command:{e.name}" for e in cmd_entries), "alarms", "monitors", "history",
-             *(f"embedded:{e.name}" for e in emb_entries), *(f"fail_logic:{i}" for i in range(1, len(specs) + 1))]
+    enum_src, _ = build_enumeration(store)
+    enablers = monitor_enablers(build_commands(store, enum_src))  # which commands enable each monitor slot, worked out by code
+    emb_entry = next((e for e in store.entries if e.name == "MODULE_BLOCKS"), None)
+    monitor_entry = ent("MONITOR_SLOTS") if any(e.name == "MONITOR_SLOTS" for e in store.entries) else ent("MONITOR")
+    fail_entry = ent("FAIL_EXPRESSION")
+    enum_entry = next(e for e in store.entries if e.keyword == "ENUMERATION_SET")
 
     def run(section: str, schema: type[BaseModel], model: str, prompt_name: str, entry: ChunkEntry, chunk_text: str | None = None, **extra: str):
         stat = SectionStat(section, model)
         prompt = build_prompt(prompt_name, schema, entry.name, chunk_text if chunk_text is not None else store.text(entry), **extra)
         try:
-            obj, resp, attempts = complete_validated(client, prompt, model=model, schema=schema, stage=f"extract:{section}")
+            obj, resp, attempts = complete_validated(client, prompt, model=model, schema=schema, stage=f"extract:{section}", reasoning_effort=effort)
             stat.attempts, stat.ok = attempts, True
             stat.prompt_tokens, stat.completion_tokens, stat.latency_ms = resp.prompt_tokens, resp.completion_tokens, resp.latency_ms
         except ExtractionFailed as exc:
@@ -181,45 +191,69 @@ def extract_module(
                 progress(stat)
         return obj
 
-    fail_entry = ent("FAIL_EXPRESSION")
-    enum_entry = next(e for e in store.entries if e.keyword == "ENUMERATION_SET")
-    monitor_entry = ent("MONITOR_SLOTS") if any(e.name == "MONITOR_SLOTS" for e in store.entries) else ent("MONITOR")
+    # (size, section name, thunk). Submitted largest first so the slowest calls start immediately.
+    jobs: list[tuple[int, str, Callable[[], object]]] = [
+        (len(store.text(ent("HEADER"))), "metadata", lambda: run("metadata", ClassMetadata, em, "metadata", ent("HEADER"))),
+        (len(store.text(enum_entry)), "enumeration", lambda: run("enumeration", EnumerationOut, em, "enumeration", enum_entry)),
+        (len(store.text(ent("ALARMS"))), "alarms", lambda: run("alarms", AlarmsOut, em, "alarms", ent("ALARMS"))),
+        (len(store.text(ent("HISTORY"))), "history", lambda: run("history", HistoryOut, em, "history", ent("HISTORY"))),
+        (len(store.text(monitor_entry)), "monitors", lambda: run("monitors", MonitorsOut, em, "monitors", monitor_entry, ENABLERS=json.dumps(enablers))),
+    ]
+    if emb_entry is not None:
+        jobs.append((len(store.text(emb_entry)), "embedded", lambda: run("embedded", EmbeddedOut, em, "embedded", emb_entry)))
+    for i, b in enumerate(specs, 1):
+        jobs.append((len(b["text"]), f"fail_logic:{i}", lambda i=i, b=b: run(
+            f"fail_logic:{i}", BranchOut, settings.model_logic, "fail_branch", fail_entry, b["text"], ORDER=str(i), TOTAL=str(len(specs)),
+            VIA=json.dumps(b["reached_via"]))))
+    for pl in plans:
+        jobs.append((len(pl.transitions_text), f"transitions:{pl.block}", lambda pl=pl: run(
+            f"transitions:{pl.block}", TransitionsOut, em, "transitions", pl.entry, pl.transitions_text, BLOCK=pl.block)))
+        for st in pl.steps:
+            for ba in st.batches:
+                name = f"actions:{pl.block}/{st.name}#{ba.index}"
+                jobs.append((len(ba.text), name, lambda pl=pl, st=st, ba=ba, name=name: run(
+                    name, ActionsOut, em, "step", pl.entry, ba.text, BLOCK=pl.block, STEP=st.name, BATCH=str(ba.index + 1),
+                    BATCHES=str(len(st.batches)), ACTION_IDS=", ".join(ba.action_ids))))
+    order = [name for _, name, _ in jobs]
     with ThreadPoolExecutor(max_workers=max(1, settings.max_concurrency)) as pool:
-        f_enum = pool.submit(run, "enumeration", EnumerationOut, em, "enumeration", enum_entry)
-        f_meta = pool.submit(run, "metadata", ClassMetadata, em, "metadata", ent("HEADER"))
-        f_alarms = pool.submit(run, "alarms", AlarmsOut, em, "alarms", ent("ALARMS"))
-        f_hist = pool.submit(run, "history", HistoryOut, em, "history", ent("HISTORY"))
-        f_emb = [pool.submit(run, f"embedded:{e.name}", EmbeddedOut, em, "embedded", e) for e in emb_entries]
-        f_fail = [pool.submit(run, f"fail_logic:{i}", BranchOut, settings.model_logic, "fail_branch", fail_entry, b["text"],
-                              ORDER=str(i), TOTAL=str(len(specs)), VIA=json.dumps(b["reached_via"])) for i, b in enumerate(specs, 1)]
-        enum_out = f_enum.result()
-        enumeration = {e.value: e.name for e in enum_out.entries} if enum_out else {}
-        f_cmds = [pool.submit(run, f"command:{e.name}", Command, em, "command", e, ENUMERATION=json.dumps(enumeration)) for e in cmd_entries]
-        commands, name_snaps = enforce_command_names([c for c in (f.result() for f in f_cmds) if c], enumeration)  # before the monitors need names
-        monitors = run("monitors", MonitorsOut, em, "monitors", monitor_entry, ENABLERS=json.dumps(monitor_enablers(commands)))
-        meta, alarms, history = f_meta.result(), f_alarms.result(), f_hist.result()
-        embedded: list[EmbeddedModule] = [m for f in f_emb if (o := f.result()) for m in o.embedded_modules]
-        fail: list[FailLogicBranch] = []
-        for i, (f, b) in enumerate(zip(f_fail, specs), 1):
-            o = f.result()
-            if o:
-                fail.append(FailLogicBranch(order=i, condition=o.condition, fail_value=o.fail_value, failure_text=o.failure_text,
-                                            reached_via=b["reached_via"],
-                                            provenance=Provenance(block_path=f"MODULE_CLASS/FAIL_EXPRESSION/BRANCH_{i}")))
+        futures = {name: pool.submit(fn) for _, name, fn in sorted(jobs, key=lambda j: -j[0])}
+    got = {name: f.result() for name, f in futures.items()}
+
+    meta, enum_out, alarms, history, monitors = got["metadata"], got["enumeration"], got["alarms"], got["history"], got["monitors"]
+    enumeration = {e.value: e.name for e in enum_out.entries} if enum_out else {}
+    embedded: list[EmbeddedModule] = got["embedded"].embedded_modules if got.get("embedded") else []
+    commands: list[Command] = []
+    for pl in plans:
+        trans = got[f"transitions:{pl.block}"]
+        batches = {(st.name, ba.index): got[f"actions:{pl.block}/{st.name}#{ba.index}"] for st in pl.steps for ba in st.batches}
+        if trans is not None and all(v is not None for v in batches.values()):
+            commands.append(assemble_command(pl, enumeration, batches, trans))
+    fail: list[FailLogicBranch] = []
+    for i, b in enumerate(specs, 1):
+        o = got[f"fail_logic:{i}"]
+        if o:
+            fail.append(FailLogicBranch(order=i, condition=o.condition, fail_value=o.fail_value, failure_text=o.failure_text,
+                                        reached_via=b["reached_via"], provenance=Provenance(block_path=f"MODULE_CLASS/FAIL_EXPRESSION/BRANCH_{i}")))
     stats.sort(key=lambda x: order.index(x.section) if x.section in order else len(order))
     if not specs:
         stats.append(SectionStat("fail_logic", settings.model_logic, error="no IF branch assigning FAIL found in the source"))
 
-    if meta and enum_out and alarms and monitors and history and specs and len(fail) == len(specs) and commands:
+    complete = (meta and enum_out and alarms and monitors and history and specs and len(fail) == len(specs)
+                and plans and len(commands) == len(plans) and (emb_entry is None or got.get("embedded")))
+    if complete:
         module = EquipmentModule(metadata=meta, enumeration=enumeration, commands=commands, alarms=alarms.alarms,
-                                 monitors=monitors.monitors, history=history.history, embedded_modules=embedded,
-                                 fail_logic=fail)
-        snaps: list[Snap] = list(name_snaps)
+                                 monitors=monitors.monitors, history=history.history, embedded_modules=embedded, fail_logic=fail)
+        snaps: list[Snap] = []
         try:
-            enum_src, _ = build_enumeration(store)
-            module, more = snap_module(module, build_commands(store, enum_src), build_fail_logic(store))
-            snaps += more
+            module, snaps = snap_module(module, build_commands(store, enum_src), build_fail_logic(store))
         except (KeyError, StopIteration, ValueError, AssertionError):  # a class shaped unlike the one the oracle knows
             pass
         return ExtractionResult(fill_provenance(module, store), stats, snaps)
     return ExtractionResult(None, stats)
+
+
+def planned_em_sections(store: ChunkStore) -> int:
+    """How many model calls an equipment module takes, for the progress line."""
+    plans = command_plans(store)
+    n = 5 + len(fail_branch_specs(store)) + (1 if any(e.name == "MODULE_BLOCKS" for e in store.entries) else 0)
+    return n + sum(1 + sum(len(st.batches) for st in pl.steps) for pl in plans)

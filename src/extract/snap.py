@@ -17,7 +17,7 @@ from src.schemas import Action, Command, EquipmentModule, FailLogicBranch, Step,
 from src.verify.verbatim import collapse, norm
 
 THRESHOLD = 0.95  # similarity of the CODE (comments removed) above which a near-copy is snapped
-_COMMENT = re.compile(r"\(\*.*?(?:\*\)|\)\*|\Z)", re.S)  # tolerant: models sometimes write the closer as )* or forget it
+_COMMENT = re.compile(r"\(\*.*?(?:\*\)|\)\*|\Z)", re.DOTALL)  # tolerant: models sometimes write the closer as )* or forget it
 
 
 @dataclass(frozen=True)
@@ -37,17 +37,28 @@ def _same(a: str, b: str, flat: bool) -> bool:
     return f(a) == f(b) or f(a) == f(b.replace('"', '""')) or f(a.replace('""', '"')) == f(b)
 
 
+def _unescape(v: str) -> str:
+    """Undo a model's double escaping of JSON: literal backslash-n, backslash-quote and backslash-t that should be a newline, a quote and a tab."""
+    return v.replace("\\n", "\n").replace('\\"', '"').replace("\\t", "\t")
+
+
 def _snap(path: str, model: str | None, source: str | None, flat: bool, out: list[Snap], threshold: float) -> str | None:
     if model is None or source is None or _same(model, source, flat):
         return model
+    original = model
+    if "\\" in model and _unescape(model) != model:
+        model = _unescape(model)                          # a double-escaping slip: compare (and snap) the value it was meant to be
+        if _same(model, source, flat):
+            out.append(Snap(path, original, source, 1.0))  # only the escaping was wrong: undoing it gives exactly the source text
+            return source
     # Comments are not logic: differences confined to (* ... *) comments (a shortened banner, say) are snapped outright.
     # Anything else must be a near-copy of the code (whitespace collapsed) to be snapped.
     a, b = collapse(_COMMENT.sub("", model)), collapse(_COMMENT.sub("", source))
     ratio = 1.0 if a == b else difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
     if ratio >= threshold:
-        out.append(Snap(path, model, source, round(ratio, 4)))
+        out.append(Snap(path, original, source, round(ratio, 4)))
         return source
-    return model
+    return original
 
 
 def enforce_command_names(cmds: list[Command], enumeration: dict[int, str]) -> tuple[list[Command], list[Snap]]:

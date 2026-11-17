@@ -20,11 +20,15 @@ def router(chunk_dir, tamper=None):
             if bad and "transcribe ONE branch" in prompt:
                 out = ex.answer(prompt)
                 out["fail_value"] = "'_EM_FAILURES:OK'"       # wrong value: far from the source, so it cannot be snapped
-            elif bad and "one command composite" in prompt:
+            elif bad and "transcribe a batch of actions" in prompt:
+                import re
                 out = ex.answer(prompt)
-                a = out["steps"][1]["actions"][1]
-                a["expression"] = a["expression"].replace("'", "")             # near-copy: snapped back to the source
-                out["steps"][0]["actions"][1]["confirm_expression"] = None      # omission (CLOSED S0000/A0020): not snappable
+                step = re.search(r"step `(\w+)`", prompt).group(1)
+                for a in out["actions"]:
+                    if a["id"] == "A0020" and step == "S0010":
+                        a["expression"] = a["expression"].replace("'", "")             # near-copy: snapped back to the source
+                    if a["id"] == "A0020" and step == "S0000" and "COMMAND_00001" in prompt:
+                        a["confirm_expression"] = None                                  # omission (CLOSED S0000/A0020): not snappable
             else:
                 out = ex.answer(prompt)
         elif prompt.startswith("You write one part"):

@@ -548,6 +548,12 @@
   },
   "additionalProperties": false,
   "properties": {
+    "kind": {
+      "const": "em",
+      "default": "em",
+      "title": "Kind",
+      "type": "string"
+    },
     "metadata": {
       "$ref": "#/$defs/ClassMetadata"
     },

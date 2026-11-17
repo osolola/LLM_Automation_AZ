@@ -59,6 +59,8 @@ def run_chunker(input_path: Path, class_name: str, out_dir: Path) -> ChunkRun:
         (out_dir / fname).write_text(stripped, encoding="utf-8", newline="\n")
         lines = [line_sources[i] for i in kept]  # source line of each surviving chunk line
         real = [x for x in lines if x is not None]
+        if not real:      # an empty group (a phase has no alarms or history): no chunk rather than a chunk of nothing
+            return
         index.append(
             {
                 "name": chunk_id,
@@ -94,6 +96,7 @@ def run_chunker(input_path: Path, class_name: str, out_dir: Path) -> ChunkRun:
     payload = {
         "source": input_path.name,
         "class": class_name,
+        "kind": cs.kind,
         "encoding": info.encoding,
         "original_line_ending": info.original_line_ending,
         "chunks": index,

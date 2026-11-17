@@ -9,7 +9,8 @@ from src.ingest.splitter import ChunkerError, RawBlock
 
 logger = logging.getLogger(__name__)
 
-_LIBRARY_KEYWORDS = {"MODULE_CLASS", "FUNCTION_BLOCK_DEFINITION", "FUNCTION_BLOCK_TEMPLATE"}
+_LIBRARY_KEYWORDS = {"MODULE_CLASS", "FUNCTION_BLOCK_DEFINITION", "FUNCTION_BLOCK_TEMPLATE", "BATCH_EQUIPMENT_PHASE_CLASS"}
+_TARGET_KEYWORDS = ("MODULE_CLASS", "BATCH_EQUIPMENT_PHASE_CLASS")
 
 
 @dataclass
@@ -27,6 +28,11 @@ class ChunkSet:
     meta: list[RawBlock] = field(default_factory=list)
     index: dict[str, RawBlock] = field(default_factory=dict)
 
+    @property
+    def kind(self) -> str:
+        """``"phase"`` for a batch phase class, ``"em"`` for an equipment module class."""
+        return "phase" if self.target.keyword == "BATCH_EQUIPMENT_PHASE_CLASS" else "em"
+
     def all_blocks(self) -> list[RawBlock]:
         blocks = [self.target, *self.library, *self.enumerations.values(), *self.policies, *self.meta]
         return sorted(blocks, key=lambda b: b.start)
@@ -38,15 +44,15 @@ def classify(blocks: list[RawBlock], text: str, class_name: str) -> ChunkSet:
     Args:
         blocks: Output of :func:`src.ingest.splitter.split_top_level`.
         text: The source text the blocks came from.
-        class_name: ``NAME`` of the ``MODULE_CLASS`` to document.
+        class_name: ``NAME`` of the ``MODULE_CLASS`` or ``BATCH_EQUIPMENT_PHASE_CLASS`` to document.
 
     Raises:
-        ChunkerError: If no ``MODULE_CLASS`` named ``class_name`` exists.
+        ChunkerError: If no class named ``class_name`` exists.
     """
-    target = next((b for b in blocks if b.keyword == "MODULE_CLASS" and b.name == class_name), None)
+    target = next((b for b in blocks if b.keyword in _TARGET_KEYWORDS and b.name == class_name), None)
     if target is None:
-        classes = [b.name for b in blocks if b.keyword == "MODULE_CLASS"]
-        raise ChunkerError(f"MODULE_CLASS {class_name!r} not found. Classes in file: {classes}")
+        classes = [b.name for b in blocks if b.keyword in _TARGET_KEYWORDS]
+        raise ChunkerError(f"Class {class_name!r} not found. Classes in file: {classes}")
     cs = ChunkSet(text=text, target=target)
     for b in blocks:
         if b is target:

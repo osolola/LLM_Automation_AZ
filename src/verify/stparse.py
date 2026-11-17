@@ -68,8 +68,20 @@ def parse_st(expression: str) -> list:
     return block(set())
 
 
-def fail_branches(expression: str) -> list[dict]:
-    """Every IF that directly assigns ``FAIL``, in source (evaluation) order, with enclosing conditions."""
+@dataclass(frozen=True)
+class FailDialect:
+    """How a class kind writes its failure: the assignment that sets the failure, and the one that stores its text."""
+
+    assign: str   # regex matching the start of the failure-setting statement
+    text: str     # prefix of the statement that stores the failure text
+
+
+EM_DIALECT = FailDialect(assign=r"FAIL\s*:=", text="'^/FAILURE.CV'")
+PHASE_DIALECT = FailDialect(assign=r"'/\+/FAIL_INDEX(?:\.CV)?'\s*:=", text="'^/FAILURE_SAVE.CV'")
+
+
+def fail_branches(expression: str, dialect: FailDialect = EM_DIALECT) -> list[dict]:
+    """Every IF that directly sets the failure, in source (evaluation) order, with enclosing conditions."""
     found: list[dict] = []
 
     def walk(stmts: list, via: list[str]) -> None:
@@ -78,9 +90,9 @@ def fail_branches(expression: str) -> list[dict]:
                 continue
             for part, label in ((s.then, "IF"), (s.otherwise, "ELSE")):
                 direct = [x for x in part if isinstance(x, str)]
-                fail = next((x for x in direct if re.match(r"FAIL\s*:=", x)), None)
+                fail = next((x for x in direct if re.match(dialect.assign, x)), None)
                 if fail is not None and label == "IF":
-                    text = next((x for x in direct if x.startswith("'^/FAILURE.CV'")), "")
+                    text = next((x for x in direct if x.startswith(dialect.text)), "")
                     found.append({
                         "text": expression[s.start : s.then_end].rstrip(),
                         "condition": s.condition,

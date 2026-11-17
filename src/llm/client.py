@@ -43,6 +43,37 @@ class LLMResponse:
     cached: bool = False
 
 
+class _Limiter:
+    """How many requests may be in flight at once. Starts at ``start``, grows by one after a clean run of successes
+    (up to ``maximum``) and halves when the server rate-limits, so a busy shared server slows us down instead of rejecting us."""
+
+    def __init__(self, start: int, maximum: int) -> None:
+        self.maximum = max(1, maximum)
+        self.limit = max(1, min(start, self.maximum))
+        self.active = 0
+        self._streak = 0
+        self._cv = threading.Condition()
+
+    def acquire(self) -> None:
+        with self._cv:
+            while self.active >= self.limit:
+                self._cv.wait()
+            self.active += 1
+
+    def release(self, rate_limited: bool = False) -> None:
+        with self._cv:
+            self.active -= 1
+            if rate_limited:
+                self.limit = max(2, self.limit // 2)
+                self._streak = 0
+            else:
+                self._streak += 1
+                if self._streak >= self.limit and self.limit < self.maximum:
+                    self.limit += 1
+                    self._streak = 0
+            self._cv.notify_all()
+
+
 class LLMError(RuntimeError):
     """Transport-level failure after retries."""
 
@@ -88,6 +119,8 @@ class LLMClient:
         self._transport_name: str | None = None   # "openai" | "ollama", remembered for the session
         self._constrained_ok: dict[tuple[str, str], bool] = {}  # per (transport, model)
         self._lock = threading.Lock()  # the client is shared by worker threads
+        self._limiter = _Limiter(settings.start_concurrency, settings.max_concurrency)
+        self._effort_ok: dict[tuple[str, str], bool] = {}  # per (transport, model): does the server accept reasoning_effort?
         self.cache = settings.cache if cache is None else cache
         self.on_wait = None  # optional callback(str): told when a call is waiting out a rate limit, so a UI can say so
         self.cache_dir = cache_dir or (log_dir.parent / "cache")
@@ -100,10 +133,12 @@ class LLMClient:
         msgs = [{"role": "system", "content": system}] if system else []
         return [*msgs, {"role": "user", "content": prompt}]
 
-    def _body(self, transport: str, model: str, prompt: str, system: str | None, schema: dict | None) -> dict:
+    def _body(self, transport: str, model: str, prompt: str, system: str | None, schema: dict | None, effort: str | None = None) -> dict:
         msgs = self._messages(prompt, system)
         if transport == "openai":
             body: dict[str, Any] = {"model": model, "messages": msgs, "temperature": 0, "stream": False}
+            if effort and self._effort_ok.get((transport, model), True):
+                body["reasoning_effort"] = effort
             if schema is not None:
                 body["response_format"] = {
                     "type": "json_schema",
@@ -134,11 +169,16 @@ class LLMClient:
         return r.status_code == 429 or (r.status_code in (400, 503) and "rate limit" in r.text.lower())
 
     def _post(self, path: str, body: dict, max_retries: int) -> httpx.Response:
-        """POST with retry on timeouts, connection errors, 5xx and rate limits (not on other 4xx)."""
+        """POST with retry on timeouts, connection errors, 5xx and rate limits (not on other 4xx).
+
+        Every request takes a slot from the shared limiter, so the whole run (not each stage) respects the concurrency limit.
+        """
         last: Exception | None = None
         rate_waits = 0
         i = 0
         while i < max_retries or rate_waits < MAX_RATE_RETRIES and last is not None and "rate limit" in str(last):
+            self._limiter.acquire()
+            r: httpx.Response | None = None
             try:
                 r = self._http.post(path, json=body)
             except httpx.TimeoutException as exc:
@@ -146,8 +186,11 @@ class LLMClient:
                 i = max(i, max_retries - 2)   # a 300 s timeout is not worth repeating three times: allow one retry at most
             except httpx.TransportError as exc:
                 last = exc
-            else:
-                if self._rate_limited(r):
+            finally:
+                limited = r is not None and self._rate_limited(r)
+                self._limiter.release(rate_limited=limited)
+            if r is not None:
+                if limited:
                     last = LLMError(f"rate limit exceeded on {path}")
                     if rate_waits >= MAX_RATE_RETRIES:
                         break
@@ -169,14 +212,19 @@ class LLMClient:
                 time.sleep(self.backoff_s * (2 ** (i - 1)))
         raise LLMError(f"{path} failed after {max(i, rate_waits)} attempts: {last}")
 
-    def _send(self, model: str, prompt: str, system: str | None, schema: dict | None, max_retries: int
-              ) -> tuple[dict, str, bool]:
+    def _send(self, model: str, prompt: str, system: str | None, schema: dict | None, max_retries: int,
+              effort: str | None = None) -> tuple[dict, str, bool]:
         """Return ``(json, transport, constrained)``, handling 404 fallback and constrained-output fallback."""
         order = [self._transport_name] if self._transport_name else ["openai", "ollama"]
         for t in order:
             path = OPENAI_PATH if t == "openai" else OLLAMA_PATH
             use_schema = schema if (schema is not None and self._constrained_ok.get((t, model), True)) else None
-            r = self._post(path, self._body(t, model, prompt, system, use_schema), max_retries)
+            r = self._post(path, self._body(t, model, prompt, system, use_schema, effort), max_retries)
+            if effort and t == "openai" and r.status_code in (400, 422) and "reason" in r.text.lower():
+                logger.warning("%s does not accept reasoning_effort; continuing without it", model)
+                with self._lock:
+                    self._effort_ok[(t, model)] = False
+                r = self._post(path, self._body(t, model, prompt, system, use_schema, effort), max_retries)
             if r.status_code == 404 and t == "openai":
                 logger.info("OpenAI-compatible path returned 404; falling back to Ollama-native")
                 continue
@@ -190,7 +238,7 @@ class LLMClient:
                     self._constrained_ok[(t, model)] = False
                 fallback = (prompt + "\n\nRespond with ONLY a JSON object (no prose, no markdown fences) that validates "
                             "against this JSON Schema:\n" + json.dumps(schema, separators=(",", ":")))
-                r = self._post(path, self._body(t, model, fallback, system, None), max_retries)
+                r = self._post(path, self._body(t, model, fallback, system, None, effort), max_retries)
                 use_schema = None
             if r.status_code >= 400:
                 raise LLMError(f"HTTP {r.status_code} from {path}: {r.text[:300]}")
@@ -213,6 +261,7 @@ class LLMClient:
         max_retries: int = 3,
         stage: str = "",
         attempt: int = 1,
+        reasoning_effort: str | None = None,
     ) -> LLMResponse:
         """Run one completion at temperature 0, strip reasoning, log the call.
 
@@ -221,13 +270,13 @@ class LLMClient:
         """
         sch = _schema_dict(schema) if schema is not None else None
         h = prompt_hash(model, system, prompt)
-        key = hashlib.sha256(json.dumps([model, system, prompt, sch], sort_keys=True).encode()).hexdigest()
+        key = hashlib.sha256(json.dumps([model, system, prompt, sch, reasoning_effort or ""], sort_keys=True).encode()).hexdigest()
         hit = self._cache_get(key)
         if hit is not None:
             data, transport, constrained, latency = hit["data"], hit["transport"], hit["constrained"], 0
         else:
             t0 = time.perf_counter()
-            data, transport, constrained = self._send(model, prompt, system, sch, max_retries)
+            data, transport, constrained = self._send(model, prompt, system, sch, max_retries, reasoning_effort)
             latency = int((time.perf_counter() - t0) * 1000)
         content, side_reasoning, p_tok, c_tok = self._unpack(transport, data)
         answer, inline_reasoning = strip_reasoning(content)

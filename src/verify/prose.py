@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from src.schemas import EquipmentModule, Section
+from src.schemas import Section
 from src.verify.provenance import iter_provenance
 from src.verify.report import VerifyReport
 
@@ -39,8 +39,22 @@ def _strings(o, out: list[str]) -> None:
         out.append(f"{o:g}" if isinstance(o, float) else str(o))
 
 
-def corpus(module: EquipmentModule) -> tuple[str, set[str]]:
+def _phase_corpus(phase) -> tuple[str, set[str]]:
+    parts: list[str] = []
+    _strings(phase.model_dump(), parts)
+    n = len(phase.fail_logic)
+    derived = {len(phase.logics), len(phase.parameters), n, len(phase.hold_conditions), len(phase.sentinels), len(phase.phase_references),
+               sum(h.configured for h in phase.hold_conditions), sum(x.configured for x in phase.sentinels), phase.metadata.partners}
+    derived |= {len(lg.steps) for lg in phase.logics} | {sum(len(s.actions) for s in lg.steps) for lg in phase.logics}
+    derived |= {sum(1 for x in phase.parameters if x.direction == d) for d in {x.direction for x in phase.parameters}}
+    derived |= set(range(1, n + 1))
+    return "\n".join(parts), {str(x) for x in derived}
+
+
+def corpus(module) -> tuple[str, set[str]]:
     """All text the prose may legitimately quote, and the numbers derived from counts of extracted items."""
+    if module.kind == "phase":
+        return _phase_corpus(module)
     parts: list[str] = []
     d = module.model_dump()
     _strings(d, parts)
@@ -58,7 +72,7 @@ def corpus(module: EquipmentModule) -> tuple[str, set[str]]:
     return text, {str(x) for x in derived}
 
 
-_TAGGED = re.compile(r"(?P<body>[^\[\]]+?)(?P<tags>(?:\s*\[[^\[\]]+\])+)\s*(?P<punct>[.!?])?", re.S)
+_TAGGED = re.compile(r"(?P<body>[^\[\]]+?)(?P<tags>(?:\s*\[[^\[\]]+\])+)\s*(?P<punct>[.!?])?", re.DOTALL)
 
 
 def split_sentences(text: str) -> tuple[list[tuple[str, list[str]]], str]:
@@ -92,7 +106,7 @@ def split_tag(text: str) -> tuple[str, list[str]]:
     return text.strip(), []
 
 
-def verify_prose(section: Section, module: EquipmentModule, store: ChunkStore | None = None) -> VerifyReport:
+def verify_prose(section: Section, module, store: ChunkStore | None = None) -> VerifyReport:
     """Reject sentences that use a tag, path, number or provenance the extracted module does not contain."""
     r = VerifyReport()
     text, derived = corpus(module)
