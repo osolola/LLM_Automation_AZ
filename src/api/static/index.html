@@ -27,6 +27,14 @@
   .err { color:var(--bad); font-weight:600; } pre { white-space:pre-wrap; word-break:break-word; font-size:12px; background:var(--bg); border:1px solid var(--line); padding:10px; border-radius:8px; max-height:300px; overflow:auto; }
   iframe { width:100%; height:80vh; border:1px solid var(--line); border-radius:8px; background:#fff; }
   .hidden { display:none; } small { color:var(--muted); }
+  #chatlog { margin-top:12px; display:flex; flex-direction:column; gap:10px; max-height:55vh; overflow:auto; }
+  .msg { border:1px solid var(--line); border-radius:10px; padding:10px 12px; white-space:pre-wrap; word-break:break-word; max-width:92%; }
+  .msg.me { align-self:flex-end; background:var(--bg); } .msg.bot { align-self:flex-start; }
+  .msg.warn { border-color:var(--bad); }
+  .cites { margin:8px 0 0; padding:0; list-style:none; font-size:12px; color:var(--muted); white-space:normal; }
+  .cites li { margin-top:2px; } .unsup { color:var(--bad); font-size:12px; margin-top:6px; white-space:normal; }
+  #chatform { align-items:stretch; } #chatq { flex:1; min-width:200px; font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); resize:vertical; }
+  select { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); }
 </style>
 </head>
 <body>
@@ -34,12 +42,12 @@
   <h1>DeltaV FHX report</h1>
   <div id="offline" class="card hidden" style="border-color:var(--bad)"><b class="err">The server is not running.</b>
     Start it from the project folder with <code>uv run dds serve</code>, then reload this page.</div>
-  <p class="sub">Upload an equipment module export (.fhx). You get a PDF with the data laid out in tables, what it means, and questions for an engineer. It is a draft for engineer review.</p>
+  <p class="sub">Upload a document. An equipment module or phase class export (.fhx) gets a PDF report with tables, diagrams and questions for an engineer (a draft for review). Any file, an FHX of another kind, Word, PDF, text or CSV, can be asked about in the chat.</p>
 
   <div class="card">
-    <div id="drop" tabindex="0"><strong>Drop your .fhx file here</strong><br>or click to choose one<input id="file" type="file" accept=".fhx" class="hidden"></div>
+    <div id="drop" tabindex="0"><strong>Drop your file here</strong><br>or click to choose one<input id="file" type="file" class="hidden"></div>
     <div class="row"><span id="fname"><small>No file chosen.</small></span><button id="go" disabled>Generate report</button></div>
-    <small>The file is processed on this machine and sent only to Purdue GenAI Studio. A run takes a few minutes.</small>
+    <small>A model on Purdue GenAI Studio reads the file and code checks it, so a report takes a few minutes; chat questions go to the same server and nothing else leaves this machine.</small>
   </div>
 
   <div id="progress" class="card hidden">
@@ -52,6 +60,12 @@
     <b>Report ready</b>
     <div class="stats" id="stats"></div>
     <div class="row"><a class="btn" id="dlpdf" href="#">Download PDF</a><a class="btn alt" id="dldocx" href="#">Download Word</a></div>
+  </div>
+  <div id="chat" class="card hidden">
+    <b id="chattitle">Ask about this file</b>
+    <div id="chatlog" aria-live="polite"></div>
+    <form id="chatform" class="row"><textarea id="chatq" rows="2" maxlength="1500" placeholder="Ask anything about the file you uploaded"></textarea><button id="chatsend" type="submit">Ask</button></form>
+    <small>A model words each answer from passages that code picked out of your file. Every answer lists where it came from (report section and FHX lines, a page, or lines of the document), and anything the passages do not back up is flagged in red. Questions go only to Purdue GenAI Studio.</small>
   </div>
   <iframe id="preview" class="hidden" title="Report preview"></iframe>
 </main>
@@ -87,7 +101,7 @@ function renderStages(state, current, failed) {
 
 $("go").onclick = async () => {
   if (!file) return;
-  $("go").disabled = true; ["result","failbox"].forEach(i => $(i).classList.add("hidden")); $("preview").classList.add("hidden"); $("preview").removeAttribute("src");
+  $("go").disabled = true; ["result","failbox","chat"].forEach(i => $(i).classList.add("hidden")); $("preview").classList.add("hidden"); $("preview").removeAttribute("src"); chatJob = null;
   $("progress").classList.remove("hidden"); $("statusline").innerHTML = "<b>Uploading…</b>"; renderStages("running", "chunk", false);
   let r;
   try { r = await fetch(`/upload?filename=${encodeURIComponent(file.name)}`, {method:"POST", body: await file.arrayBuffer()}); }
@@ -120,12 +134,53 @@ function fail(msg, details, stage) {
 function done(id, s) {
   $("go").disabled = false; $("statusline").innerHTML = `<b style='color:var(--ok)'>Done</b> <small>in ${fmt(s.elapsed_s)}</small>`; renderStages("done", null, false);
   const m = s.summary || {};
-  const stat = (n, label) => `<div class="stat"><b>${n ?? "-"}</b><span>${label}</span></div>`;
-  $("stats").innerHTML = stat(m.commands, "commands") + stat(m.alarms, "alarms") + stat(m.configured_monitors != null ? m.configured_monitors + " of " + m.monitor_slots : null, "monitors in use")
-    + stat(m.fail_branches, "failure checks") + stat(m.review_questions, "questions to review") + stat(m.values_snapped_to_source, "values corrected to source");
+  $("stats").replaceChildren(...(m.stats || []).map(([label, n]) => { const d = document.createElement("div"); d.className = "stat";
+    const b = document.createElement("b"), sp = document.createElement("span"); b.textContent = n; sp.textContent = label; d.append(b, sp); return d; }));
   $("dlpdf").href = `/jobs/${id}/pdf?download=1`; $("dldocx").href = `/jobs/${id}/docx`;
-  $("result").classList.remove("hidden"); const p = $("preview"); p.src = `/jobs/${id}/pdf`; p.classList.remove("hidden");
+  const isDoc = m.kind === "document";
+  $("result").querySelector("b").textContent = isDoc ? "Ready for questions" : "Report ready";
+  $("dlpdf").classList.toggle("hidden", isDoc); $("dldocx").classList.toggle("hidden", isDoc);
+  $("result").classList.remove("hidden"); const p = $("preview");
+  if (isDoc) { p.classList.add("hidden"); p.removeAttribute("src"); } else { p.src = `/jobs/${id}/pdf`; p.classList.remove("hidden"); }
+  startChat(id, file ? file.name : "this file");
 }
+
+// ---- chat: always about the file uploaded in this session --------------------------------------------------
+let chatJob = null, chatHistory = [];
+function addMsg(who, text) {
+  const d = document.createElement("div"); d.className = "msg " + who; d.textContent = text;
+  $("chatlog").append(d); $("chatlog").scrollTop = $("chatlog").scrollHeight; return d;
+}
+function startChat(jobId, fileName) {
+  chatJob = jobId; chatHistory = []; $("chatlog").replaceChildren();
+  $("chattitle").textContent = "Ask about " + fileName; $("chat").classList.remove("hidden");
+}
+$("chatform").onsubmit = async e => {
+  e.preventDefault();
+  const q = $("chatq").value.trim(); if (!q || !chatJob) return;
+  addMsg("me", q); $("chatq").value = ""; $("chatsend").disabled = true;
+  const wait = addMsg("bot", "Looking…");
+  try {
+    const r = await fetch(`/jobs/${encodeURIComponent(chatJob)}/chat`, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({question: q, history: chatHistory.slice(-6)})});
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { wait.textContent = j.detail || r.statusText; wait.classList.add("warn"); }
+    else {
+      const text = j.answer.replace(/\n\nSources:[\s\S]*$/, "");
+      wait.textContent = text;
+      if (j.citations.length) { const ul = document.createElement("ul"); ul.className = "cites";
+        j.citations.forEach(c => { const li = document.createElement("li");
+          li.textContent = c.kind === "document" ? `${c.id}: ${c.block_path}, ${c.section}${c.start_line != null ? " " + (c.start_line === c.end_line || c.section.startsWith("page") ? c.start_line : c.start_line + "-" + c.end_line) : ""}`
+                                                 : `${c.id}: section ${c.section}, ${c.block_path}` + (c.start_line != null ? `, FHX lines ${c.start_line}-${c.end_line}` : "");
+          ul.append(li); });
+        wait.append(ul); }
+      if (j.unsupported.length || !j.grounded) { const u = document.createElement("div"); u.className = "unsup";
+        u.textContent = j.unsupported.length ? "Not backed by the cited passages (check these): " + j.unsupported.join(", ") : "This answer cites nothing, so treat it as unchecked."; wait.append(u); wait.classList.add("warn"); }
+      chatHistory.push({role:"user", text:q}, {role:"assistant", text});
+    }
+  } catch (err) { wait.textContent = "Could not reach the server."; wait.classList.add("warn"); }
+  $("chatsend").disabled = false; $("chatq").focus();
+};
+$("chatq").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("chatform").requestSubmit(); } };
 </script>
 </body>
 </html>

@@ -66,9 +66,10 @@ def test_unknown_job_is_404_and_draft_before_done_is_409(mock_client, monkeypatc
     assert c.get(f"/jobs/{jid}/draft").status_code == 409
 
 
-def test_real_mode_rejects_paths_outside_input_and_missing_key(monkeypatch, tmp_path):
+def test_real_mode_rejects_paths_outside_input_and_needs_a_key_only_for_model_switches(monkeypatch, tmp_path):
     monkeypatch.delenv("MOCK_MODE", raising=False)
     monkeypatch.delenv("GENAI_API_KEY", raising=False)
+    monkeypatch.setenv("GENAI_MODEL_EXTRACT_ENABLED", "1")   # a model reads the file, so a key is needed (code-only mode needs none)
     (tmp_path / "data" / "input").mkdir(parents=True)
     (tmp_path / "data" / "input" / "ok.fhx").write_text("x")
     (tmp_path / "secret.txt").write_text("s")

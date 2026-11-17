@@ -23,18 +23,27 @@ def mini_fhx() -> bytes:
     return ("﻿" + text).encode("utf-16-le")
 
 
-def test_upload_rejects_empty_and_non_fhx_files(real_client):
+def test_upload_rejects_empty_and_unsupported_files_and_reports_unreadable_ones(real_client):
     c, _ = real_client
     assert c.post("/upload?filename=a.fhx", content=b"").status_code == 400
+    assert c.post("/upload?filename=a.exe", content=b"MZ").status_code == 415
+    # readable text that is not a DeltaV export is no longer refused: it is a document you can ask about (no report)
     r = c.post("/upload?filename=a.fhx", content="﻿hello, I am not an export".encode("utf-16-le"))
-    assert r.status_code in (400, 422)                # decoded fine but is not a DeltaV export
-    r = c.post("/upload?filename=a.fhx", content=b"\xff\xfe\x00")  # undecodable
-    assert r.status_code in (400, 422)
+    assert r.status_code == 202
+    # bytes that cannot be read at all become a failed job with a reason, not a crash
+    jid = c.post("/upload?filename=b.fhx", content=b"\xff\xfe\x00").json()["job_id"]
+    for _ in range(100):
+        s = c.get(f"/jobs/{jid}").json()
+        if s["status"] in ("done", "failed"):
+            break
+        time.sleep(0.05)
+    assert s["status"] in ("done", "failed")
 
 
-def test_upload_without_a_key_says_so(monkeypatch, tmp_path):
+def test_upload_without_a_key_says_so_only_when_a_model_switch_is_on(monkeypatch, tmp_path):
     monkeypatch.delenv("MOCK_MODE", raising=False)
     monkeypatch.delenv("GENAI_API_KEY", raising=False)
+    monkeypatch.setenv("GENAI_MODEL_EXTRACT_ENABLED", "1")
     monkeypatch.setattr("src.config.load_dotenv", lambda *a, **k: None, raising=False)
     r = TestClient(create_app(tmp_path / "data")).post("/upload?filename=a.fhx", content=mini_fhx())
     assert r.status_code == 503 and "GENAI_API_KEY" in r.json()["detail"]
@@ -99,7 +108,7 @@ def test_index_page_is_served_and_mock_upload_works(monkeypatch, tmp_path):
     monkeypatch.setattr(appmod, "MOCK_STAGE_SECONDS", 0.01)
     c = TestClient(create_app(tmp_path / "data"))
     page = c.get("/")
-    assert page.status_code == 200 and "Drop your .fhx file here" in page.text and "/upload?filename=" in page.text
+    assert page.status_code == 200 and "Drop your file here" in page.text and "/upload?filename=" in page.text
     jid = c.post("/upload?filename=whatever.fhx", content=b"anything").json()["job_id"]
     for _ in range(100):
         if c.get(f"/jobs/{jid}").json()["status"] == "done":

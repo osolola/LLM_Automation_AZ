@@ -24,6 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
+from src.chat.answer import ChatAnswer, ChatRequest, ChatUnavailable, answer_question, facts_path
 from src.pipeline import STAGES, PipelineError
 from src.schemas import ReviewFlag, SpecDraft
 
@@ -80,7 +81,8 @@ def mock_mode() -> bool:
     return os.environ.get("MOCK_MODE", "").lower() in ("1", "true", "yes")
 
 
-def create_app(data: Path | None = None) -> FastAPI:
+def create_app(data: Path | None = None, *, client_factory=None) -> FastAPI:
+    """``client_factory(settings)`` builds the model client used by the chat panel; tests pass one with a fake transport."""
     data = data or Path(os.environ.get("DDS_DATA_DIR", "data"))
     app = FastAPI(title="DDS pipeline API", version="0.1.0",
                   description="Runs the DeltaV FHX to DDS pipeline and serves the draft, flags and Word document. Output is a draft for engineer review.")
@@ -135,9 +137,9 @@ def create_app(data: Path | None = None) -> FastAPI:
 
         job.status = "running"
         try:
-            settings = load_settings()
-            job.docx = run_pipeline(data / "input" / body.fhx_file, body.module_class, data, settings, LLMClient(settings),
-                                    progress=progress, instances=body.instances_file, detail=detail)
+            settings = load_settings(require_key=False)
+            job.docx = run_pipeline(data / "input" / body.fhx_file, body.module_class, data, settings,
+                                    (client_factory or LLMClient)(settings) if settings.uses_model else None, progress=progress, instances=body.instances_file, detail=detail)
             job.summary = summarize(data, body.module_class)
             job.status, job.stage, job.progress, job.detail = "done", None, 1.0, None
             job.finished_mono = time.monotonic()
@@ -148,15 +150,59 @@ def create_app(data: Path | None = None) -> FastAPI:
             job.status, job.error = "failed", f"{type(exc).__name__}: {exc}"
             job.finished_mono = time.monotonic()
 
+    def run_document(job: Job, path: Path) -> None:
+        """No report for this file: make it searchable so the chat can answer questions about it."""
+        from src.chat.answer import write_facts
+        from src.chat.documents import UnreadableDocument, build_document_facts
+        job.status = "running"
+        try:
+            facts = build_document_facts(path, path.name)
+            write_facts(facts, facts_path(data, job.module_class))
+            job.summary = {"kind": "document", "module_class": job.module_class, "file": path.name, "passages": len(facts),
+                           "stats": [["passages to search", len(facts)], ["file type", path.suffix.lower().lstrip(".") or "text"]]}
+            job.status, job.stage, job.progress = "done", None, 1.0
+        except UnreadableDocument as exc:
+            job.status, job.error = "failed", str(exc)
+        except Exception as exc:  # noqa: BLE001  # surfaced to the UI, never swallowed
+            job.status, job.error = "failed", f"{type(exc).__name__}: {exc}"
+        job.finished_mono = time.monotonic()
+
     def summarize(root: Path, cls: str) -> dict:
+        """What the page shows when a run finishes. ``stats`` is a list of [label, value] so any kind of class fits the same tiles."""
         em = json.loads((root / "extracted" / f"{cls}.json").read_text(encoding="utf-8"))
         rv = json.loads((root / "generated" / f"{cls}.reviewed.json").read_text(encoding="utf-8"))
         snaps = root / "extracted" / f"{cls}.snaps.json"
-        return {"module_class": cls, "commands": len(em["commands"]), "alarms": len(em["alarms"]),
-                "configured_monitors": sum(1 for m in em["monitors"] if m["configured"]), "monitor_slots": len(em["monitors"]),
-                "fail_branches": len(em["fail_logic"]), "review_questions": len(rv["flags"]),
-                "values_snapped_to_source": len(json.loads(snaps.read_text())) if snaps.exists() else 0,
-                "models": rv["model_versions"]}
+        n_snaps = len(json.loads(snaps.read_text())) if snaps.exists() else 0
+        ver = root / "extracted" / f"{cls}.verify.json"
+        cross = json.loads(ver.read_text(encoding="utf-8")).get("model_cross_check") if ver.exists() else None
+        if em.get("kind") == "phase":
+            logics = em["logics"]
+            acts = sum(len(st["actions"]) for lg in logics for st in lg["steps"])
+            used = sum(1 for h in em["hold_conditions"] if h["configured"])
+            out = {"kind": "phase", "module_class": cls, "logics": len(logics), "actions": acts, "parameters": len(em["parameters"]),
+                   "fail_branches": len(em["fail_logic"]), "review_questions": len(rv["flags"]), "values_snapped_to_source": n_snaps,
+                   "models": rv["model_versions"], "model_cross_check": cross,
+                   "stats": [["state logics", len(logics)], ["actions", acts], ["parameters", len(em["parameters"])],
+                             ["failure checks", len(em["fail_logic"])], ["hold conditions in use", f"{used} of {len(em['hold_conditions'])}"],
+                             ["questions to review", len(rv["flags"])]]}
+        else:
+            conf = sum(1 for m in em["monitors"] if m["configured"])
+            out = {"kind": "em", "module_class": cls, "commands": len(em["commands"]), "alarms": len(em["alarms"]), "configured_monitors": conf,
+                   "monitor_slots": len(em["monitors"]), "fail_branches": len(em["fail_logic"]), "review_questions": len(rv["flags"]),
+                   "values_snapped_to_source": n_snaps, "models": rv["model_versions"], "model_cross_check": cross,
+                   "stats": [["commands", len(em["commands"])], ["alarms", len(em["alarms"])], ["monitors in use", f"{conf} of {len(em['monitors'])}"],
+                             ["failure checks", len(em["fail_logic"])], ["questions to review", len(rv["flags"])]]}
+        if cross and cross.get("enabled"):
+            out["stats"].append(["model differences", len(cross["differences"]) + len(cross["sections_failed"])])
+        return out
+
+    def check_key() -> None:
+        """A normal run calls no model; the key is only needed when a model switch is on."""
+        from src.config import load_settings
+        try:
+            load_settings(require_key=load_settings(require_key=False).uses_model)
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc)) from exc
 
     def input_file(name: str) -> Path:
         root = (data / "input").resolve()
@@ -175,11 +221,7 @@ def create_app(data: Path | None = None) -> FastAPI:
             input_file(body.fhx_file)
             if body.instances_file:
                 input_file(body.instances_file)
-            from src.config import load_settings
-            try:
-                load_settings()
-            except RuntimeError as exc:
-                raise HTTPException(503, str(exc)) from exc
+            check_key()
             pool.submit(run_real, job, body)
         jobs[job.id] = job
         return JobCreated(job_id=job.id, status=job.status)
@@ -239,7 +281,11 @@ def create_app(data: Path | None = None) -> FastAPI:
 
     @app.post("/upload", response_model=JobCreated, status_code=202)
     async def upload(request: Request, filename: str, module_class: str | None = None) -> JobCreated:
-        """Upload an .fhx (raw request body) and start the pipeline. The equipment module class is detected if not given."""
+        """Upload any document (raw request body).
+
+        An equipment module or phase class export runs the pipeline and gets a report. Every other file (an FHX of another kind,
+        Word, PDF, text, CSV ...) gets no report but is made searchable, so the chat can answer questions about it.
+        """
         body = await request.body()
         if not body or len(body) > MAX_UPLOAD_BYTES:
             raise HTTPException(413 if body else 400, f"upload must be between 1 byte and {MAX_UPLOAD_BYTES // 2**20} MB")
@@ -248,26 +294,69 @@ def create_app(data: Path | None = None) -> FastAPI:
             job = Job(id=uuid.uuid4().hex[:12], module_class=module_class or "_EM-DEMO-CL", status="running", stage=STAGES[0])
             jobs[job.id] = job
             return JobCreated(job_id=job.id, status=job.status)
-        from src.config import load_settings
-        from src.ingest.detect import detect_main_class
-        try:
-            load_settings()
-        except RuntimeError as exc:
-            raise HTTPException(503, str(exc)) from exc
+        from src.chat.documents import SUPPORTED_EXTENSIONS
+        from src.ingest.detect import detect
+        ext = Path(safe).suffix.lower()
+        if ext not in SUPPORTED_EXTENSIONS:
+            raise HTTPException(415, f"{ext or 'that'} files are not supported; upload one of: " + ", ".join(sorted(SUPPORTED_EXTENSIONS)))
         (data / "input").mkdir(parents=True, exist_ok=True)
         dest = data / "input" / safe
         dest.write_bytes(body)
-        try:
-            cls, candidates = detect_main_class(dest) if not module_class else (module_class, [module_class])
-        except (UnicodeError, ValueError) as exc:
-            dest.unlink(missing_ok=True)
-            raise HTTPException(400, f"that does not look like a DeltaV .fhx export: {exc}") from exc
-        if not cls:
-            raise HTTPException(422, f"could not tell which module class to document; candidates: {candidates or 'none found'}")
-        job = Job(id=uuid.uuid4().hex[:12], module_class=cls)
+        cls = module_class
+        if ext == ".fhx" and not cls:
+            try:
+                d = detect(dest)
+                cls = d.name if d.kind else None       # not an equipment module or phase class: it still gets a chat, just no report
+            except (UnicodeError, ValueError):
+                cls = None
+        if cls:
+            check_key()
+            job = Job(id=uuid.uuid4().hex[:12], module_class=cls)
+            jobs[job.id] = job
+            pool.submit(run_real, job, JobCreate(fhx_file=safe, module_class=cls))
+            return JobCreated(job_id=job.id, status=job.status)
+        job = Job(id=uuid.uuid4().hex[:12], module_class="doc_" + re.sub(r"\.[^.]*$", "", safe))
         jobs[job.id] = job
-        pool.submit(run_real, job, JobCreate(fhx_file=safe, module_class=cls))
+        pool.submit(run_document, job, dest)
         return JobCreated(job_id=job.id, status=job.status)
+
+    # ---- chat: ask questions about a processed file ----------------------------------------------------
+    def chat_for(cls: str, body: ChatRequest) -> ChatAnswer:
+        from src.config import load_settings
+        from src.llm.client import LLMClient, LLMError
+        if not facts_path(data, cls).exists():
+            raise HTTPException(404, f"nothing to ask about yet: process {cls} first")
+        try:
+            settings = load_settings()      # the chat is the one place a model is always used, so it needs the key
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        try:
+            return answer_question(cls, body.question, body.history, data, (client_factory or LLMClient)(settings), settings)
+        except ChatUnavailable as exc:
+            raise HTTPException(503, str(exc)) from exc
+        except LLMError as exc:
+            raise HTTPException(502, f"the model did not answer: {exc}") from exc
+
+    @app.post("/jobs/{job_id}/chat", response_model=ChatAnswer)
+    def job_chat(job_id: str, body: ChatRequest) -> ChatAnswer:
+        """Ask a question about the file a finished job processed. Answers cite the FHX lines and report sections they came from."""
+        j = get_job(job_id)
+        ensure_done(j)
+        return chat_for(j.module_class, body)
+
+    @app.post("/modules/{module_class}/chat", response_model=ChatAnswer)
+    def module_chat(module_class: str, body: ChatRequest) -> ChatAnswer:
+        """The same, for any class processed earlier (works after a restart; it reads data/generated)."""
+        return chat_for(module_class, body)
+
+    @app.get("/inspect/{filename}")
+    def inspect_file(filename: str) -> dict:
+        """List every block in a file that is already in the input folder, and whether it can be documented."""
+        from src.ingest.inspect import inspect_fhx
+        try:
+            return inspect_fhx(input_file(filename)).to_dict()
+        except (UnicodeError, ValueError) as exc:
+            raise HTTPException(400, f"that does not look like a DeltaV .fhx export: {exc}") from exc
 
     @app.get("/jobs/{job_id}/pdf")
     def job_pdf(job_id: str, download: bool = False) -> FileResponse:
@@ -277,7 +366,9 @@ def create_app(data: Path | None = None) -> FastAPI:
             from src.report.pdf import build_pdf
             path = build_pdf(mock_draft(), None, Path(os.environ.get("TMPDIR", "/tmp")) / "dds_mock_fixture.pdf", source_name="_EM-DEMO-CL.fhx")
         else:
-            path = (j.docx or Path()).with_suffix(".pdf")
+            if j.docx is None:
+                raise HTTPException(404, "this upload has no report (it can still be asked about)")
+            path = j.docx.with_suffix(".pdf")
         if not path.exists():
             raise HTTPException(404, "report not found")
         return FileResponse(path, media_type="application/pdf", filename=path.name,
@@ -294,7 +385,9 @@ def create_app(data: Path | None = None) -> FastAPI:
         out = []
         for p in sorted((data / "generated").glob("*.reviewed.json")):
             d = json.loads(p.read_text(encoding="utf-8"))
-            out.append({"module_class": d["module_name"], "reviewed": True, "generated_at": d["generated_at"]})
+            ex = data / "extracted" / f"{d['module_name']}.json"
+            kind = json.loads(ex.read_text(encoding="utf-8")).get("kind", "em") if ex.exists() else "em"
+            out.append({"module_class": d["module_name"], "kind": kind, "reviewed": True, "generated_at": d["generated_at"]})
         return out
 
     @app.get("/health")

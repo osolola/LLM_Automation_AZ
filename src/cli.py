@@ -41,7 +41,7 @@ def ping(
             r = client.complete("Reply with the single word OK", model=m, stage="ping", max_retries=1)
             c = client.complete('Return {"ok": true}', model=m, schema=probe, stage="ping", max_retries=1)
             tools = client.supports_tools(m) if r.transport == "openai" else False
-            typer.echo(f"{m:<28}{r.transport:<10}{str(c.constrained and c.parsed is not None):<13}{str(tools):<7}{r.latency_ms:>7}  {r.text[:40]!r}")
+            typer.echo(f"{m:<28}{r.transport:<10}{c.constrained and c.parsed is not None!s:<13}{tools!s:<7}{r.latency_ms:>7}  {r.text[:40]!r}")
         except LLMError as exc:
             typer.echo(f"{m:<28}FAILED within {timeout:.0f}s: {str(exc)[:100]}")
 
@@ -50,11 +50,13 @@ def ping(
 def chunk(
     input: Path = typer.Option(..., "--input", help="Path to the .fhx export."),
     class_name: str = typer.Option(..., "--class", help="NAME of the MODULE_CLASS to document."),
-    out: Path = typer.Option(Path("data/chunks"), "--out", help="Directory for chunk files and index.json."),
+    out: Path = typer.Option(None, "--out", help="Directory for chunk files (default: data/chunks/<class>)."),
 ) -> None:
     """Split an FHX export into small labeled blocks plus a name -> block index."""
     from src.ingest.chunk import run_chunker
     from src.ingest.splitter import ChunkerError
+
+    out = out or Path("data/chunks") / class_name
 
     try:
         run = run_chunker(input, class_name, out)
@@ -74,21 +76,46 @@ def chunk(
 
 
 @app.command()
+def inspect(
+    input: Path = typer.Option(..., "--input", help="Path to the .fhx export."),
+    as_json: bool = typer.Option(False, "--json", help="Print the result as JSON."),
+) -> None:
+    """List every block in an FHX export and say whether the pipeline can document it. Calls no model."""
+    import json
+
+    from src.ingest.inspect import inspect_fhx
+
+    try:
+        ins = inspect_fhx(input)
+    except (OSError, UnicodeError, ValueError) as exc:
+        typer.echo(f"could not read {input}: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    if as_json:
+        typer.echo(json.dumps(ins.to_dict(), indent=2))
+        return
+    typer.echo(f"{ins.source}: {ins.line_count:,} lines, {ins.encoding}, {len(ins.blocks)} top-level blocks")
+    typer.echo(f"{'keyword':<30}{'name':<34}{'lines':>13}{'params':>8}  role / note")
+    for b in ins.blocks:
+        typer.echo(f"{b.keyword:<30}{b.name[:32]:<34}{f'{b.start_line}-{b.end_line}':>13}{b.parameters:>8}  {b.role}: {b.note}")
+    typer.echo(f"Verdict: {ins.verdict()}")
+
+
+@app.command()
 def schema(out: Path = typer.Option(Path("contracts"), "--out", help="Directory for the JSON Schema files.")) -> None:
     """Write the JSON Schema contracts for the Python team (input) and the web team (output)."""
     import json
 
-    from src.schemas import EquipmentModule, SpecDraft
+    from src.schemas import EquipmentModule, PhaseClass, SpecDraft
 
     out.mkdir(parents=True, exist_ok=True)
-    for model, fname in ((EquipmentModule, "em_module.schema.json"), (SpecDraft, "spec_draft.schema.json")):
+    for model, fname in ((EquipmentModule, "em_module.schema.json"), (PhaseClass, "phase_class.schema.json"), (SpecDraft, "spec_draft.schema.json")):
         (out / fname).write_text(json.dumps(model.model_json_schema(), indent=2) + "\n")
         typer.echo(f"Wrote {out / fname}")
 
 
 def _module_paths(module: str, data: Path) -> dict[str, Path]:
     return {"module": data / "extracted" / f"{module}.json", "verify": data / "extracted" / f"{module}.verify.json",
-            "chunks": data / "chunks"}
+            "chunks": data / "chunks" / module}
 
 
 @app.command()
@@ -96,7 +123,7 @@ def extract(
     module: str = typer.Option(..., "--module", help="Module class name, e.g. _EM-CIPDRN-CL."),
     data: Path = typer.Option(Path("data"), "--data", help="Data root."),
 ) -> None:
-    """Extract an EquipmentModule from the chunks with the LLM (transcription only)."""
+    """Have the LLM read the chunks (the optional cross-check). Writes <module>.model.json; the code reading is untouched."""
     import json
 
     from src.config import load_settings
@@ -117,11 +144,12 @@ def extract(
     if res.module is None or not res.ok:
         typer.echo("extraction incomplete: no module written", err=True)
         raise typer.Exit(code=1)
-    paths["module"].parent.mkdir(parents=True, exist_ok=True)
-    paths["module"].write_text(res.module.model_dump_json(indent=2), encoding="utf-8")
+    out = paths["module"].with_name(f"{module}.model.json")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(res.module.model_dump_json(indent=2), encoding="utf-8")
     snap_path = paths["module"].with_suffix(".snaps.json")
     snap_path.write_text(json.dumps([sn.to_dict() for sn in res.snaps], indent=2), encoding="utf-8")
-    typer.echo(f"Wrote {paths['module']}")
+    typer.echo(f"Wrote {out}  (compare it with the code reading: dds verify --module {module} --model-json {out})")
     typer.echo(f"{len(res.snaps)} near-copy values were replaced by the exact source text (audit: {snap_path})")
 
 
@@ -130,17 +158,18 @@ def verify(
     module: str = typer.Option(..., "--module", help="Module class name."),
     data: Path = typer.Option(Path("data"), "--data", help="Data root."),
     key: Path = typer.Option(Path("eval/answer_key.yaml"), "--key", help="Answer key YAML."),
-    oracle: bool = typer.Option(True, "--oracle/--no-oracle", help="Also diff against the code-built oracle."),
+    model_json: Path = typer.Option(None, "--model-json", help="A model's reading (from `dds extract`) to diff against the code reading."),
 ) -> None:
-    """Verify extracted values against the chunks. Pure code; exits non-zero on any failure."""
+    """Verify the extracted JSON against the chunks. Pure code; exits non-zero on any failure."""
     import json
 
     from src.schemas import EquipmentModule
     from src.verify.suite import verify_all
 
     paths = _module_paths(module, data)
-    em = EquipmentModule.model_validate_json(paths["module"].read_text(encoding="utf-8"))
-    report, notes = verify_all(em, paths["chunks"], key, use_oracle=oracle)
+    src = model_json or paths["module"]
+    em = EquipmentModule.model_validate_json(src.read_text(encoding="utf-8"))
+    report, notes = verify_all(em, paths["chunks"], key, use_oracle=model_json is not None)
     for n in notes:
         typer.echo(f"note: {n}")
     paths["verify"].write_text(json.dumps(report.to_dict(), indent=2), encoding="utf-8")
@@ -170,7 +199,12 @@ def generate(
     def show(name: str, calls: int, problems: list[str]) -> None:
         typer.echo(f"{name:<28}calls={calls}  {'pass' if not problems else 'NEEDS REVIEW: ' + problems[0][:90]}")
 
-    draft = generate_draft(em, LLMClient(settings), settings, show)
+    if settings.llm_prose:
+        draft = generate_draft(em, LLMClient(settings), settings, show)
+    else:
+        from src.generate.template import template_draft
+
+        draft = template_draft(em)  # code-written, identical every run (set GENAI_LLM_PROSE=1 for model-written text)
     out = data / "generated" / f"{module}.draft.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(draft.model_dump_json(indent=2), encoding="utf-8")
@@ -228,7 +262,7 @@ def assemble(
         typer.echo(f"No reviewed draft found; using {src.name} (no review flags)")
     draft = SpecDraft.model_validate_json(src.read_text(encoding="utf-8"))
     try:
-        fhx = json.loads((data / "chunks" / "index.json").read_text(encoding="utf-8"))["source"]
+        fhx = json.loads((data / "chunks" / module / "index.json").read_text(encoding="utf-8"))["source"]
     except OSError:
         fhx = f"{module}.fhx"
     out, notice = build_docx(draft, data / "output" / f"DDS_Section6_{module}.docx", fhx_name=fhx, instances=instances,
@@ -246,12 +280,18 @@ def run(
     provenance: str = typer.Option("endnote", "--provenance", help="inline or endnote."),
     merge: Path = typer.Option(None, "--merge", help="Existing fhx2dds .docx to append to."),
 ) -> None:
-    """fhx -> .docx in one command: chunk, extract, verify, generate, review, assemble. Stops at the first failing stage."""
+    """fhx -> .docx and .pdf in one command: chunk, read, verify, explain, review, assemble. Stops at the first failing stage.
+
+    No model is called unless GENAI_MODEL_EXTRACT_ENABLED, GENAI_MODEL_REVIEW_ENABLED or GENAI_LLM_PROSE is set.
+    """
     from src.config import load_settings
     from src.llm.client import LLMClient
     from src.pipeline import STAGES, PipelineError, run_pipeline
 
-    settings = load_settings()
+    settings = load_settings(require_key=False)
+    if settings.uses_model and not settings.api_key:
+        typer.echo("A model switch is on but GENAI_API_KEY is not set (see .env.example).", err=True)
+        raise typer.Exit(code=2)
     seen: set[str] = set()
 
     def show(stage: str, frac: float) -> None:
@@ -260,17 +300,45 @@ def run(
             typer.echo(f"== stage {STAGES.index(stage) + 1}/{len(STAGES)}: {stage}")
 
     try:
-        out = run_pipeline(input, class_name, data, settings, LLMClient(settings), progress=show, provenance=provenance, merge=merge)
+        out = run_pipeline(input, class_name, data, settings, LLMClient(settings) if settings.uses_model else None,
+                           progress=show, provenance=provenance, merge=merge)
     except PipelineError as exc:
         typer.echo(f"stage {exc.stage} failed: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+        raise typer.Exit(code=exc.exit_code) from exc
     typer.echo(f"Wrote {out}")
+
+
+@app.command()
+def ask(
+    question: str = typer.Argument(..., help="Your question, in quotes."),
+    module: str = typer.Option(..., "--module", help="Class name of a file you have already processed."),
+    data: Path = typer.Option(Path("data"), "--data", help="Data root."),
+) -> None:
+    """Ask a question about a processed file. The answer is worded by a model from facts code picked, and cites FHX lines."""
+    from src.chat.answer import ChatUnavailable, answer_question
+    from src.config import load_settings
+    from src.llm.client import LLMClient, LLMError
+
+    settings = load_settings()
+    try:
+        a = answer_question(module, question, [], data, LLMClient(settings), settings)
+    except ChatUnavailable as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    except LLMError as exc:
+        typer.echo(f"the model did not answer: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(a.answer)
+    if a.unsupported:
+        typer.echo("\nNot backed by the cited facts (check these): " + ", ".join(a.unsupported))
+    typer.echo(f"\n[{'grounded' if a.grounded else 'NOT fully grounded'}; model {a.model}; {a.facts_shown} facts shown]")
 
 
 @app.command()
 def bakeoff(
     config: Path = typer.Option(Path("eval/bakeoff.yaml"), "--config", help="Bake-off matrix YAML."),
-    data: Path = typer.Option(Path("data"), "--data", help="Data root (needs data/chunks)."),
+    data: Path = typer.Option(Path("data"), "--data", help="Data root (needs data/chunks/<class>)."),
+    module: str = typer.Option("_EM-CIPDRN-CL", "--module", help="Class whose chunks the bake-off uses."),
     key: Path = typer.Option(Path("eval/answer_key.yaml"), "--key", help="Answer key."),
     runs: int = typer.Option(None, "--runs", help="Override runs per cell."),
     out: Path = typer.Option(Path("eval/results"), "--out", help="Results directory."),
@@ -281,7 +349,7 @@ def bakeoff(
     from src.config import load_settings
     from src.llm.client import LLMClient
 
-    jp, mp = run_bakeoff(config, data / "chunks", LLMClient(load_settings(), cache=False), key, out, runs, progress=typer.echo,
+    jp, mp = run_bakeoff(config, data / "chunks" / module, LLMClient(load_settings(), cache=False), key, out, runs, progress=typer.echo,
                            only_tasks=tasks.split(",") if tasks else None)
     typer.echo(f"Wrote {jp} and {mp}")
 

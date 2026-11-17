@@ -184,3 +184,81 @@ Asked for: the model-written explanation (6.1.5 to 6.1.7) as bullet points rathe
 its source tag after it (more than three tags are shortened to two plus a count in the PDF). Result on the real export: 6.1.5 averages about 10 words per bullet (longest 25), 6.1.6 about 16, 6.1.7 about 15.
 The automated prose checks caught the model writing step paths as '^/S0000/...' where the source has 'S0000/...' (no '^/'); the commands prompt now says so and all three sections pass.
 Known loss: a bullet per failure check says less about nesting than the earlier paragraph did; the table above it still shows each check's full 'Reached via' path.
+
+## 2026-11-14: Consistent, colour-coded, identical-every-run output; diagrams; code-written explanation
+Asked for by the user ("make it faster", "diagrams", "consistent output with colour coding, the same every single time"). Decisions the user made when asked: all four diagrams, EM classes first,
+the model may skip comment banners, explanation written by code, model review off by default.
+- **Explanation is written by code** (`src/generate/template.py`): fixed sentence templates over the verified JSON, every bullet source-tagged. Same data gives byte-identical text; `verify_prose` passes on all four EM classes.
+  The model-written path remains behind `GENAI_LLM_PROSE=1`. Model review is off by default (`GENAI_MODEL_REVIEW_ENABLED`): its questions were vague and varied run to run.
+- **One palette** (`src/report/palette.py`) for tables, diagrams, charts and the colour key; **identical PDFs**: ReportLab `invariant=1`, sorted ordering everywhere, the only varying item is the footer date (`DDS_FIXED_DATE` pins it). Tested byte-for-byte.
+- **Diagrams drawn by code from the verified data** (`src/report/diagrams.py`, ReportLab graphics, no dependency): module structure, command flow charts, failure-logic decision tree, trend bar charts.
+- **Per-class chunk folders** (`data/chunks/<class>`) so runs of different classes do not overwrite each other.
+- **Speed, measured.** Model extraction cannot reach 2 minutes on this server: `gpt-oss:120b` and `gemma4` spend about 80% of their output on hidden reasoning (the answer is ~1,500 tokens of an 8,992-token call), `reasoning_effort` low was
+  not honoured (tried four ways), and parallel calls slow each other (38 s alone, 96 s in the parallel run). CIP cold: 365 s; TANK: 210 s (old design), 179 s (31 small calls, 88k output tokens) and it failed verification; `gemma4` was stopped at 23 min.
+  Everything that is not a model call takes under 6 s. Result: see the next entry.
+
+## 2026-11-15: Code reads the file; the model is an optional cross-check (REVERSED the next day, see 2026-11-16)
+Written first, kept for the numbers. A code reader (`build_oracle`) matched the source with 0 mismatches on all four EM classes and ran every file in 2 to 8 s (CIP 2.1, TANK 3.1, SUPPLY 4.7, MIXER 7.6, phase 5.9 through the live API).
+The cost: with no model reading, verification compares the code to itself. The user rejected this: "the whole point of my project is LLM automation, it's ok if it's minutes, once AZ hooks up better models it will run way faster".
+
+## 2026-11-16: The model reads the file again (the project is LLM automation); code is the independent checker
+Asked for by the user. This restores the original design and extends it to phase classes.
+- **Default:** `GENAI_MODEL_EXTRACT_ENABLED=1`. A model reads the chunks into JSON with many small parallel calls (`src/extract/runner.py` for equipment modules, new `src/extract/phase_runner.py` for phases); code splits the work, sets every
+  name/description/flag it can read itself, snaps near-copies to the exact source text (each logged) and fills line numbers. The result must pass verbatim + provenance + answer-key checks **and a diff against the code reading**
+  (`build_oracle`, which stays as the independent checker). If it does not, the run stops at the verify stage and lists the differences; nothing unverified is explained or shipped.
+  The code reading is saved beside the result as `<class>.code.json`. `GENAI_MODEL_EXTRACT_ENABLED=0` is code-only mode (seconds, no key, no second reader).
+- **Phase extraction** is new: 8 kinds of call per file: header, parameters, one per batch of actions of each of the five state logics (step batching reused from the EM path), one per logic's transitions, one per failure branch (`FAIL_INDEX` dialect),
+  hold conditions, sentinel links. 86 calls for `PH-SEED-XFR`. Phase references are derived by code from the model's transitions (as monitor enablers are for an EM). Six new prompts in `src/extract/prompts/`.
+- The second-model review stays off by default and the explanation stays code-written: user decisions from 2026-11-14, unchanged.
+- Tests: a scripted model that answers from the source reads all five files, and the PDF it produces equals the code-only PDF byte for byte; a model that drops an alarm or answers wrongly stops at verify.
+- Speed is the model's: see the live timings recorded below.
+
+## 2026-11-15: Phase classes
+Asked for by the user. Source: `PH-SEED-XFR.fhx` (Transmittal 04) and AZ's own phase spec (VF-306952-DDS-A5.2), whose headings the report follows.
+- **Layout of a phase export** (checked in the file): `BATCH_EQUIPMENT_PHASE_CLASS` with `BATCH_PHASE_DEFINITION` (17 `BATCH_PHASE_PARAMETER`) and `PHASE_CLASS_ALGORITHM`, whose six function blocks sit one level below where an EM keeps them:
+  RUN (35 steps, 47 transitions, 182 actions), HOLD (8/14/24), STOP (1/1/1), ABORT (6/7/110), RESTART (1/1/1) as SFCs, and a fail monitor (an FBD composite holding the fail expression, 16 hold conditions, sentinel links).
+  No enumeration, no alarms, no history.
+- **Sibling model, not one generic model**: `PhaseClass` (`src/schemas/phase.py`) reuses `Step`/`Action`/`Transition`/`FailLogicBranch` but is separate from `EquipmentModule` so no EM code or EM output changed (EM PDFs are still byte-identical run to run).
+  JSON carries `kind`; `load_spec` reads either (older JSON is EM). `src/ingest/sfc.py` is the one SFC walker used by the EM reader, the phase reader, the model planner and the flow charts.
+- **Fail logic dialect**: a phase sets `'/+/FAIL_INDEX.CV' := 'phase_failures:...'` where an EM sets `FAIL :=`; `stparse.fail_branches` takes a `FailDialect`. Six checks found, nested up to five levels.
+- **Hold conditions** keep their real text: HM01..07 are in use, HM08..16 are the constant FALSE ("Not Used"); descriptions come from the `CND_DESC` block (the per-slot `DESC` is still the placeholder "Edit CND_DESC block for Description").
+- **Synchronization**: the export has **no phase-partner list** (`PARTNERS=0`). The only phase-to-phase information is five `'^/CLASS.CV' = "PH-..."` tests in the hold logic (`PH-CELL-MAN-ADD`, itself, `PH-PROD-MED-FILL`, `PH-PROD-INOC`, `PH-PROD-XFR`);
+  AZ's spec names `PH-PROD-INOC` as the partner. The report lists those names as "phases named in the logic" and says so; it does not call them partners. Open question for AZ.
+- Parameter `ID=` lines are removed as noise by the chunker, so the phase parameter table has no ID column (it cannot be verified against the chunk).
+- **Flow charts**: the Run logic loops back (re-entry steps), which the layering did not expect and drew as 200 layers. Back edges are now found by a depth-first walk and drawn as loop-back arrows; a chart of more than 11 layers is cut into bands with
+  "to / from" stubs on the outer side of each step. The Run logic is three bands. Message-only actions are recognised for phases too (`P_MSG1/2/TYPE1`, the `P_ACT_IDX` counter), so they are grey.
+- The phase report is 118 pages (run logic tables and bullets are most of it), as the 115-page MIXER report is.
+- Second-model review is not implemented for phases.
+
+## 2026-11-15: `dds inspect` and the linked composites table
+Asked for by the user ("test the other FHX contents"). Every export carries the library it needs: CIP 1 control module class + 10 composites, TANK 2 + 21, SUPPLY 5 + 24, MIXER 7 + 28, phase 11 composites + 3 templates.
+- `dds inspect --input X [--json]` (and `GET /inspect/{file}`) lists every top-level block with lines, declared parameter count and role, then a verdict (`em NAME`, `phase NAME`, or `unsupported: reason`). It calls no model.
+- The report gains "Linked composites and module classes" (6.1.8 for an EM, 6.1.10 for a phase): name, kind, category, description, parameters declared, and what pulls it in. These are **listed, not documented**; full control module class reports are out of scope.
+- Unsupported files fail at the chunk stage with a plain reason (API 422 with the reason and the inspect command; CLI exit 2), never a traceback.
+
+## 2026-11-15: Chat panel
+Asked for by the user ("a chatbot where the engineers can ask questions"). One processed file at a time (user's choice).
+- **Facts, not chunks, are what the model sees.** At assemble time code writes `data/generated/<class>.facts.json`: one citable fact per verified object (command, step, action, transition, alarm, failure check, hold condition, parameter, ...) worded like the tables,
+  with its report section and FHX lines, plus the review questions and 40-line windows of the export text as a fallback. Deviation from the plan: draft sentences are not facts of their own, because each duplicates its object's fact and would crowd the top results.
+- **Retrieval is BM25 in plain Python** (no new dependency, `src/chat/index.py`): identifiers such as `HM_02`, `S0010`, `'^/P_ACT_IDX.CV'` are kept whole and also split into parts, plain words get a light stem. 12 facts + 4 source windows go to the model.
+- **The answer is checked by code** (`src/chat/answer.py`): ids the model was not shown are dropped; every tag, path and number in the answer must appear in the facts it cited, otherwise it is listed under "not backed by the cited facts" and `grounded` is false; "That is not in the file." is returned when nothing matches.
+  Typographic characters the model writes (non-breaking hyphens, curly quotes, `[ F3 ]`) are normalised first; without that every answer from `gpt-oss:120b` looked ungrounded.
+- Live check (`gpt-oss:120b`, 16 facts per question): 2 to 7 seconds per answer; "which phase classes does the hold logic name" lists the five with their lines; the MIXER question about critical alarms cites `MODULE_ALM`; "what is the capital of France" returns "That is not in the file." with no model call.
+- The chat is the one place a model is always used, so it needs `GENAI_API_KEY` and `GENAI_MODEL_CHAT` (falls back to `GENAI_MODEL_GENERATE`). Prompts and answers are logged in `logs/calls` like every model call. Facts and prompts may contain NDA text and go only to `genai.rcac.purdue.edu`.
+- Streaming is not implemented (the client has none and answers are a few sentences); history is passed inline (last six turns). Cross-file questions ("which EMs write HM_02?") are not supported.
+
+## 2026-11-15: Every FHX file tested
+All five exports (four EM classes, one phase) go through `tests/golden/test_all_files.py`: detect, inspect block counts, code reader counts, verification (all pass: phase 3,624 checks), explanation checked by `verify_prose`
+(0 failures over 1,320 phase sentences), and two full pipeline runs with a byte-identical PDF each. Suite: 169 tests. Timings through the live API: see the entry above.
+Known gaps: answer-key coverage exists only for CIP; the phase has no second reader (no model cross-check), so its verification is code-versus-chunks only; per-instance data (instances file) is still absent.
+
+## 2026-11-16: Chat works on any uploaded document, with no file dropdown
+Asked for by the user: no dropdown, upload a file and ask about it, any type of document.
+- The chat is bound to the upload: the page posts to `/jobs/{id}/chat` and the card says "Ask about <file>". `/modules/{class}/chat` still exists in the API for earlier files; the page no longer uses it or lists files.
+- **Supported FHX** (equipment module or phase class): report plus chat on the verified facts, as before. **Everything else** (an FHX of another kind, `.docx`, `.pdf`, text, CSV, JSON, XML and similar; `src/chat/documents.py`) gets no report but is cut into passages with their place
+  (lines, paragraphs, page n) and goes through the same retrieval, answer and answer-checking code. A control module FHX also gets one summary passage per top-level block. Unsupported extensions are refused with 415; unreadable files fail the job with a reason.
+  Before this change an unsupported FHX was refused with a 422. `pypdf` moved from the dev group to runtime dependencies for PDF.
+- Found by trying a real Word file (AZ's phase spec): two reader bugs a unit test would not have shown. Tables were appended after all paragraphs, away from their headings, so "which phase does the synchronization table list" answered the wrong phase; and passages were clipped at
+  1,800 characters, so the Stop Logic paragraph was cut off and the model said "not in the file". Tables now stay in document order and passages are cut by size without truncation (1,500 characters or 30 lines). All four questions then answered correctly with the right paragraph range.
+- Limits: answers are only as good as the retrieved passages; the check confirms every tag, path and number in an answer appears in the passages it cited, but it cannot tell that a sentence misreads them (the first wrong answer above passed it). No OCR for scanned PDFs, no streaming, one file per chat.
+
